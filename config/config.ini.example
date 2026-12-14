@@ -1,0 +1,12 @@
+[general]
+computer_label=PENDAFTARAN-02
+log_level=INFO
+
+[monitor]
+snapshot_interval_seconds=5
+debounce_seconds=5
+
+[logging]
+directory=C:\ProgramData\ClinicNetworkGuard\logs
+max_file_size_mb=10
+rotated_files=10
