@@ -395,6 +395,8 @@ int RunApplication(int argc, wchar_t* argv[]) {
     return 0;
 }
 
+} // namespace
+
 int main() {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -405,5 +407,3 @@ int main() {
     LocalFree(argv);
     return result;
 }
-
-} // namespace
