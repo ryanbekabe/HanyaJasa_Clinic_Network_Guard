@@ -1,0 +1,54 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -A x64
+
+      - name: Build Release
+        run: cmake --build build --config Release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item build/Release/ClinicNetworkGuard.exe release/
+          Copy-Item config/config.ini.example release/config.ini
+          Copy-Item README.md release/
+          Compress-Archive -Path release/* -DestinationPath ClinicNetworkGuard-x64.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClinicNetworkGuard-x64
+          path: ClinicNetworkGuard-x64.zip
+          if-no-files-found: error
+
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            ClinicNetworkGuard-x64.zip `
+            --repo "${{ github.repository }}" `
+            --title "Clinic Network Guard ${{ github.ref_name }}" `
+            --generate-notes
