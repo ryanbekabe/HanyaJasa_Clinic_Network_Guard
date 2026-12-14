@@ -4,6 +4,7 @@
 
 #include <windows.h>
 #include <winsvc.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <chrono>
@@ -355,7 +356,7 @@ bool ShowStatus() {
     return true;
 }
 
-int wmain(int argc, wchar_t* argv[]) {
+int RunApplication(int argc, wchar_t* argv[]) {
     const clinic::Config config =
         clinic::LoadConfig(kDefaultConfig);
 
@@ -392,6 +393,17 @@ int wmain(int argc, wchar_t* argv[]) {
         return 1;
     }
     return 0;
+}
+
+int main() {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) {
+        return 1;
+    }
+    const int result = RunApplication(argc, argv);
+    LocalFree(argv);
+    return result;
 }
 
 } // namespace

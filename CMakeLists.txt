@@ -21,4 +21,4 @@ if(MSVC)
     target_compile_options(ClinicNetworkGuard PRIVATE /W4 /permissive-)
 endif()
 
-target_link_libraries(ClinicNetworkGuard PRIVATE iphlpapi ws2_32 ole32)
+target_link_libraries(ClinicNetworkGuard PRIVATE iphlpapi ws2_32 ole32 shell32)
