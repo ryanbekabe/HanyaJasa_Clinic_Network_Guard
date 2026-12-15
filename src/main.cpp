@@ -1,21 +1,26 @@
 #include "clinic/config.h"
+#include "clinic/crypto.h"
 #include "clinic/logger.h"
 #include "clinic/network_monitor.h"
+#include "clinic/telegram.h"
 #include "clinic/updater.h"
 
 #include <windows.h>
 #include <winsvc.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <map>
 #include <sstream>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -33,6 +38,61 @@ std::wstring JsonArray(const std::vector<std::wstring>& values);
 
 std::wstring JsonAddressArray(
     const std::vector<clinic::Address>& addresses);
+
+std::wstring JoinAddresses(
+    const std::vector<clinic::Address>& addresses) {
+    std::wstring result;
+    for (const auto& address : addresses) {
+        if (!result.empty()) {
+            result += L", ";
+        }
+        result += address.address + L"/" +
+                  std::to_wstring(address.prefixLength);
+    }
+    return result.empty() ? L"none" : result;
+}
+
+std::wstring JoinValues(const std::vector<std::wstring>& values) {
+    std::wstring result;
+    for (const auto& value : values) {
+        if (!result.empty()) {
+            result += L", ";
+        }
+        result += value;
+    }
+    return result.empty() ? L"none" : result;
+}
+
+std::wstring NetworkReport(
+    const std::wstring& event,
+    const clinic::Config& config,
+    const clinic::NetworkSnapshot& snapshot) {
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    std::wstringstream report;
+    report << L"Event: " << event << L"\n"
+           << L"Computer: " << config.computerLabel << L"\n"
+           << L"Time: " << now.wYear << L'-'
+           << std::setw(2) << std::setfill(L'0') << now.wMonth << L'-'
+           << std::setw(2) << now.wDay << L' '
+           << std::setw(2) << now.wHour << L':'
+           << std::setw(2) << now.wMinute << L':'
+           << std::setw(2) << now.wSecond << L" local\n"
+           << L"Observed network state; this report does not attribute cause.\n";
+
+    for (const auto& adapter : snapshot.adapters) {
+        report << L"\nAdapter: " << adapter.name
+               << L" (" << adapter.status << L")\n"
+               << L"  DHCPv4: "
+               << (adapter.dhcpEnabled ? L"enabled" : L"disabled")
+               << L"\n"
+               << L"  IPv4: " << JoinAddresses(adapter.ipv4) << L"\n"
+               << L"  IPv6: " << JoinAddresses(adapter.ipv6) << L"\n"
+               << L"  Gateways: " << JoinValues(adapter.gateways) << L"\n"
+               << L"  DNS: " << JoinValues(adapter.dnsServers) << L"\n";
+    }
+    return report.str();
+}
 
 std::wstring SnapshotJson(const clinic::NetworkSnapshot& snapshot) {
     std::wstring result = L"\"adapters\":[";
@@ -170,7 +230,8 @@ void WINAPI ServiceControl(DWORD control) {
 
 bool MonitorLoop(clinic::Logger& logger,
                  const clinic::Config& config,
-                 bool allowUpdates) {
+                 bool allowUpdates,
+                 clinic::TelegramNotifier* telegram) {
     clinic::NetworkMonitor monitor;
     clinic::NetworkSnapshot baseline;
     bool haveBaseline = false;
@@ -249,6 +310,11 @@ bool MonitorLoop(clinic::Logger& logger,
                 L"\"computer\":\"" +
                     JsonEscape(config.computerLabel) +
                     L"\"," + SnapshotJson(baseline));
+            if (telegram) {
+                telegram->Submit(
+                    L"INITIAL_SNAPSHOT",
+                    NetworkReport(L"INITIAL_SNAPSHOT", config, baseline));
+            }
         } else if (!SnapshotsEqual(baseline, current)) {
             const auto changeTime = std::chrono::steady_clock::now();
             const auto elapsed =
@@ -262,6 +328,11 @@ bool MonitorLoop(clinic::Logger& logger,
                     L"\"computer\":\"" +
                         JsonEscape(config.computerLabel) +
                         L"\"," + SnapshotJson(current));
+                if (telegram) {
+                    telegram->Submit(
+                        L"NETWORK_CHANGE",
+                        NetworkReport(L"NETWORK_CHANGE", config, current));
+                }
                 baseline = std::move(current);
                 lastChange = changeTime;
             }
@@ -298,9 +369,14 @@ void WINAPI ServiceMain(DWORD,
     clinic::Logger logger(config.logDirectory,
                           config.logMaxSizeBytes,
                           config.rotatedFiles);
+    clinic::TelegramNotifier telegram(config, logger);
+    telegram.Start();
 
     SetStatus(SERVICE_RUNNING);
-    if (MonitorLoop(logger, config, true)) {
+    const bool updateStarted =
+        MonitorLoop(logger, config, true, &telegram);
+    telegram.Stop();
+    if (updateStarted) {
         SetStatus(SERVICE_STOP_PENDING);
     }
     SetStatus(SERVICE_STOPPED);
@@ -312,30 +388,156 @@ int ConsoleMode(const clinic::Config& config) {
     clinic::Logger logger(config.logDirectory,
                           config.logMaxSizeBytes,
                           config.rotatedFiles);
-    std::thread worker([&logger, &config]() {
-        MonitorLoop(logger, config, false);
+    clinic::TelegramNotifier telegram(config, logger);
+    telegram.Start();
+    std::thread worker([&logger, &config, &telegram]() {
+        MonitorLoop(logger, config, false, &telegram);
     });
     std::wcout << L"Press Ctrl+C to stop.\n";
     std::wcin.get();
     g_running = false;
     worker.join();
+    telegram.Stop();
     return 0;
 }
 
+bool SamePath(const std::filesystem::path& left,
+              const std::filesystem::path& right) {
+    return _wcsicmp(left.lexically_normal().c_str(),
+                    right.lexically_normal().c_str()) == 0;
+}
+
+bool CopyIfDifferent(const std::filesystem::path& source,
+                     const std::filesystem::path& destination,
+                     std::wstring& error) {
+    if (SamePath(source, destination)) {
+        return true;
+    }
+    if (!CopyFileW(source.c_str(), destination.c_str(), FALSE)) {
+        error = L"Unable to copy " + source.filename().wstring() +
+                L" to the permanent install folder: " +
+                std::to_wstring(GetLastError());
+        return false;
+    }
+    return true;
+}
+
 bool InstallService() {
-    SC_HANDLE scm =
-        OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
-    if (!scm) {
-        std::wcerr << L"OpenSCManager failed: "
+    std::wcout
+        << L"This will copy Clinic Network Guard to "
+        << L"C:\\Program Files\\ClinicNetworkGuard, register it to start "
+        << L"automatically with Windows, and start the service now.\n"
+        << L"Continue? [y/N]: ";
+    std::wstring answer;
+    if (!std::getline(std::wcin, answer) ||
+        (answer != L"y" && answer != L"Y" &&
+         answer != L"yes" && answer != L"YES")) {
+        std::wcout << L"Installation cancelled; no changes were made.\n";
+        return true;
+    }
+
+    wchar_t currentExecutable[MAX_PATH]{};
+    const DWORD executableLength = GetModuleFileNameW(
+        nullptr, currentExecutable, MAX_PATH);
+    if (executableLength == 0 || executableLength >= MAX_PATH) {
+        std::wcerr << L"Unable to determine the running executable path: "
                    << GetLastError() << L"\n";
         return false;
     }
 
-    wchar_t executable[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, executable, MAX_PATH);
-    const std::wstring binaryPath =
-        L"\"" + std::wstring(executable) + L"\"";
+    PWSTR programFilesRaw = nullptr;
+    const HRESULT folderResult = SHGetKnownFolderPath(
+        FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, nullptr,
+        &programFilesRaw);
+    if (FAILED(folderResult) || !programFilesRaw) {
+        std::wcerr << L"Unable to locate Program Files: 0x"
+                   << std::hex << static_cast<unsigned long>(folderResult)
+                   << std::dec << L"\n";
+        return false;
+    }
+    const std::filesystem::path installDirectory =
+        std::filesystem::path(programFilesRaw) /
+        L"ClinicNetworkGuard";
+    CoTaskMemFree(programFilesRaw);
 
+    SC_HANDLE scm = OpenSCManagerW(
+        nullptr, nullptr,
+        SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT);
+    if (!scm) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_ACCESS_DENIED) {
+            std::wcerr << L"Administrator permission is required. "
+                       << L"Rerun the terminal as Administrator.\n";
+        } else {
+            std::wcerr << L"OpenSCManager failed: " << error << L"\n";
+        }
+        return false;
+    }
+
+    SC_HANDLE existing =
+        OpenServiceW(scm, kServiceName, SERVICE_QUERY_STATUS);
+    if (existing) {
+        CloseServiceHandle(existing);
+        CloseServiceHandle(scm);
+        std::wcout << L"Service already exists. Inspect it with "
+                   << L"sc.exe qc ClinicNetworkGuard; remove it before "
+                   << L"moving or reinstalling.\n";
+        return false;
+    }
+    const DWORD openError = GetLastError();
+    if (openError != ERROR_SERVICE_DOES_NOT_EXIST) {
+        CloseServiceHandle(scm);
+        std::wcerr << L"Unable to check existing service: "
+                   << openError << L"\n";
+        return false;
+    }
+
+    const std::filesystem::path sourceExecutable(currentExecutable);
+    const std::filesystem::path installedExecutable =
+        installDirectory / L"ClinicNetworkGuard.exe";
+    const std::filesystem::path sourceUpdater =
+        sourceExecutable.parent_path() / L"ClinicNetworkGuardUpdater.exe";
+    const std::filesystem::path installedUpdater =
+        installDirectory / L"ClinicNetworkGuardUpdater.exe";
+    const DWORD updaterAttributes =
+        GetFileAttributesW(sourceUpdater.c_str());
+    const DWORD installedUpdaterAttributes =
+        GetFileAttributesW(installedUpdater.c_str());
+    const bool sourceUpdaterAvailable =
+        updaterAttributes != INVALID_FILE_ATTRIBUTES &&
+        (updaterAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    const bool installedUpdaterAvailable =
+        installedUpdaterAttributes != INVALID_FILE_ATTRIBUTES &&
+        (installedUpdaterAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    if (!sourceUpdaterAvailable && !installedUpdaterAvailable) {
+        CloseServiceHandle(scm);
+        std::wcerr
+            << L"ClinicNetworkGuardUpdater.exe was not found beside the "
+            << L"application. Extract the complete release ZIP and retry.\n";
+        return false;
+    }
+
+    std::error_code filesystemError;
+    std::filesystem::create_directories(
+        installDirectory, filesystemError);
+    if (filesystemError) {
+        CloseServiceHandle(scm);
+        std::wcerr << L"Unable to create permanent install folder: "
+                   << filesystemError.message().c_str() << L"\n";
+        return false;
+    }
+
+    std::wstring copyError;
+    if (!CopyIfDifferent(sourceExecutable, installedExecutable, copyError) ||
+        (sourceUpdaterAvailable &&
+         !CopyIfDifferent(sourceUpdater, installedUpdater, copyError))) {
+        CloseServiceHandle(scm);
+        std::wcerr << copyError << L"\n";
+        return false;
+    }
+
+    const std::wstring binaryPath =
+        L"\"" + installedExecutable.wstring() + L"\"";
     SC_HANDLE service = CreateServiceW(
         scm,
         kServiceName,
@@ -354,17 +556,32 @@ bool InstallService() {
     if (!service) {
         const DWORD error = GetLastError();
         CloseServiceHandle(scm);
-        if (error == ERROR_SERVICE_EXISTS) {
-            std::wcout << L"Service already installed.\n";
-            return true;
+        if (error == ERROR_SERVICE_MARKED_FOR_DELETE) {
+            std::wcerr << L"Service is marked for deletion. Close "
+                       << L"services.msc and retry after it disappears.\n";
+        } else {
+            std::wcerr << L"CreateService failed: " << error << L"\n";
         }
-        std::wcerr << L"CreateService failed: " << error << L"\n";
         return false;
+    }
+
+    std::wcout << L"Installed to " << installedExecutable.wstring()
+               << L". Service will start automatically with Windows.\n";
+    if (!StartServiceW(service, 0, nullptr)) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_SERVICE_ALREADY_RUNNING) {
+            std::wcerr << L"Service was installed but could not be started: "
+                       << error << L". Start it with "
+                       << L"sc.exe start ClinicNetworkGuard.\n";
+            CloseServiceHandle(service);
+            CloseServiceHandle(scm);
+            return false;
+        }
     }
 
     CloseServiceHandle(service);
     CloseServiceHandle(scm);
-    std::wcout << L"Service installed.\n";
+    std::wcout << L"Service installed and started.\n";
     return true;
 }
 
@@ -445,6 +662,28 @@ int RunApplication(int argc, wchar_t* argv[]) {
             std::wcout << clinic::CurrentVersion() << L"\n";
             return 0;
         }
+        if (command == L"--enkrip") {
+            std::wstring plaintext;
+            if (argc >= 3) {
+                plaintext = argv[2];
+            } else {
+                std::wcout << L"Value to encrypt: ";
+                if (!std::getline(std::wcin, plaintext)) {
+                    std::wcerr << L"Unable to read value.\n";
+                    return 1;
+                }
+            }
+
+            std::wstring encrypted;
+            std::wstring error;
+            if (!clinic::EncryptConfigSecret(
+                    plaintext, encrypted, error)) {
+                std::wcerr << error << L"\n";
+                return 1;
+            }
+            std::wcout << encrypted << L"\n";
+            return 0;
+        }
         if (command == L"--check-update") {
             std::wstring latestVersion;
             std::wstring error;
@@ -471,6 +710,7 @@ int RunApplication(int argc, wchar_t* argv[]) {
             << L"  --uninstall\n"
             << L"  --status\n"
             << L"  --version\n"
+            << L"  --enkrip [nilai]\n"
             << L"  --check-update\n";
         return 1;
     }

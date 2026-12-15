@@ -1,4 +1,5 @@
 #include "clinic/config.h"
+#include "clinic/crypto.h"
 
 #include <cwchar>
 #include <windows.h>
@@ -72,6 +73,23 @@ Config LoadConfig(const std::filesystem::path& path) {
         updateCheckHours >= 1 && updateCheckHours <= 168
             ? updateCheckHours * 60u * 60u
             : 6u * 60u * 60u;
+    config.telegramEnabled =
+        ReadBool(ini, L"telegram", L"enabled", false);
+    const std::wstring configuredBotToken =
+        ReadIniValue(ini, L"telegram", L"bot_token", L"");
+    const std::wstring configuredChatId =
+        ReadIniValue(ini, L"telegram", L"chat_id", L"");
+    std::wstring decryptError;
+    if (!DecryptConfigSecret(
+            configuredBotToken, config.telegramBotToken, decryptError) ||
+        !DecryptConfigSecret(
+            configuredChatId, config.telegramChatId, decryptError)) {
+        config.telegramCredentialError =
+            L"Unable to decrypt Telegram credentials. Encrypt them on this "
+            L"computer and verify the config.ini values.";
+        config.telegramBotToken.clear();
+        config.telegramChatId.clear();
+    }
 
     const std::wstring logDirectory =
         ReadIniValue(ini, L"logging", L"directory",

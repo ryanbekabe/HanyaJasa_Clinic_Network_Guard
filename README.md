@@ -8,7 +8,8 @@ Windows Service C++ x64 untuk memantau perubahan jaringan pada komputer klinik.
 - Deteksi IPv4, IPv6, gateway, DNS, DHCP, status adapter, dan route default.
 - Log JSON Lines lokal dengan rotasi berdasarkan ukuran.
 - Mode `--console` untuk pengujian tanpa instalasi service.
-- Perintah install, uninstall, dan status service.
+- Instalasi service dari `--install` dengan konfirmasi dan penyalinan ke folder permanen.
+- Laporan snapshot awal dan perubahan jaringan opsional ke grup Telegram.
 - Pemeriksaan update release GitHub dan pembaruan otomatis saat berjalan sebagai service.
 
 ## Build
@@ -57,22 +58,34 @@ Jalankan `ClinicNetworkGuard.exe --check-update` untuk memeriksa versi terbaru s
 
 Tekan Enter atau Ctrl+C untuk menghentikan mode console.
 
-## Instalasi sebagai service
+## Instalasi sebagai Windows Service
 
-Jalankan PowerShell sebagai Administrator:
+Tidak diperlukan installer pihak ketiga. Ekstrak seluruh ZIP release, termasuk kedua executable. Buka **Command Prompt as Administrator** di folder hasil ekstrak, lalu jalankan:
 
-```powershell
-.\build\Release\ClinicNetworkGuard.exe --install
-.\build\Release\ClinicNetworkGuard.exe --status
+```cmd
+ClinicNetworkGuard.exe --install
 ```
 
-Hapus service:
+Program meminta persetujuan terlebih dahulu. Jika memilih `Y`, program menyalin aplikasi dan updater ke `C:\Program Files\ClinicNetworkGuard`, mendaftarkan service agar mulai otomatis bersama Windows, lalu mencoba menjalankannya. Jika memilih `N`, instalasi dibatalkan tanpa perubahan. Hak Administrator tetap diperlukan untuk memasang dan mengontrol Windows Service; pengguna non-Administrator dapat menjalankan `--console` untuk pengujian.
 
-```powershell
-.\build\Release\ClinicNetworkGuard.exe --uninstall
+Service berjalan sebagai LocalSystem secara default. Periksa instalasi dan status menggunakan:
+
+```cmd
+sc.exe qc ClinicNetworkGuard
+sc.exe query ClinicNetworkGuard
 ```
 
-## Konfigurasi
+Untuk mengontrol service atau menghapus pendaftarannya:
+
+```cmd
+sc.exe stop ClinicNetworkGuard
+sc.exe start ClinicNetworkGuard
+sc.exe delete ClinicNetworkGuard
+```
+
+Menghapus service tidak menghapus executable, konfigurasi, atau log. Folder instalasi permanen dapat dihapus manual setelah service tidak terdaftar lagi. Jika Windows menandai service untuk dihapus, tutup `services.msc`, tunggu, lalu periksa kembali; restart Windows jika masih berstatus pending delete.
+
+## Konfigurasi dan notifikasi Telegram
 
 Salin `config/config.ini.example` ke:
 
@@ -80,4 +93,37 @@ Salin `config/config.ini.example` ke:
 C:\ProgramData\ClinicNetworkGuard\config\config.ini
 ```
 
-Nilai default digunakan jika file tidak ditemukan.
+File konfigurasi tidak dibuat otomatis. Nilai default digunakan jika file belum ada. Untuk mengaktifkan laporan Telegram, buat bot melalui BotFather, tambahkan bot ke grup tujuan, lalu isi bagian berikut:
+
+```ini
+[telegram]
+enabled=true
+bot_token=DPAPI:HASIL_ENKRIP_TOKEN
+chat_id=DPAPI:HASIL_ENKRIP_CHAT_ID
+```
+
+Enkripsi setiap nilai di komputer yang akan menjalankan service. Dari folder aplikasi, jalankan perintah berikut dan salin output `DPAPI:...` ke key yang sesuai:
+
+```cmd
+ClinicNetworkGuard.exe --enkrip
+ClinicNetworkGuard.exe --enkrip "-1001234567890"
+```
+
+Perintah pertama meminta nilai lewat prompt; gunakan cara ini untuk token bot agar token tidak tersimpan di command history. Perintah kedua mencontohkan enkripsi chat ID yang diawali tanda minus. Bentuk `ClinicNetworkGuard.exe --enkrip "nilai"` juga didukung, tetapi nilai pada argumen command dapat tercatat di command history.
+
+Nilai terenkripsi memakai Windows DPAPI dengan cakupan komputer lokal, sehingga service LocalSystem dapat membacanya. Enkripsi hanya dapat dibuka pada komputer yang sama; jika pindah komputer atau instalasi Windows, enkripsi ulang nilai di komputer tujuan. DPAPI machine-scope tidak menggantikan ACL: program lain yang berjalan di komputer yang sama dan dapat membaca file berpotensi mendekripsinya. Lindungi file konfigurasi agar hanya SYSTEM dan Administrator yang dapat membacanya, misalnya dari Command Prompt Administrator:
+
+```cmd
+icacls "C:\ProgramData\ClinicNetworkGuard\config\config.ini" /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)"
+```
+
+Setelah mengubah konfigurasi, restart service agar perubahan berlaku:
+
+```cmd
+sc.exe stop ClinicNetworkGuard
+sc.exe start ClinicNetworkGuard
+```
+
+Telegram dinonaktifkan secara default. Jika aktif, aplikasi mengirim snapshot jaringan awal dan laporan saat ada perubahan yang terdeteksi. Laporan mencakup label komputer, waktu lokal, nama/status adapter, DHCP, alamat IPv4/IPv6, gateway, dan DNS; laporan tidak mengirim isi file log lokal. Pesan yang belum terkirim disimpan sementara di `C:\ProgramData\ClinicNetworkGuard\queue\telegram` dan dicoba kembali saat jaringan tersedia. Pertimbangkan bahwa informasi konfigurasi jaringan akan dibagikan ke grup Telegram tersebut.
+
+Untuk kompatibilitas konfigurasi lama, nilai `bot_token` dan `chat_id` tanpa awalan `DPAPI:` masih diterima sebagai teks biasa. Gunakan nilai terenkripsi untuk konfigurasi baru.

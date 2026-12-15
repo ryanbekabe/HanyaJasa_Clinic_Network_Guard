@@ -10,6 +10,11 @@ debounce_seconds=5
 enabled=true
 check_interval_hours=6
 
+[telegram]
+enabled=false
+bot_token=
+chat_id=
+
 [logging]
 directory=C:\ProgramData\ClinicNetworkGuard\logs
 max_file_size_mb=10
