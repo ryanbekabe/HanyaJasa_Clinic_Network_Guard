@@ -37,6 +37,10 @@ private:
     bool SendTelegramMessage(const std::wstring& text,
                              unsigned& retryAfterSeconds,
                              std::wstring& error) const;
+    bool SendTelegramDocument(const std::wstring& documentName,
+                              const std::wstring& text,
+                              unsigned& retryAfterSeconds,
+                              std::wstring& error) const;
     bool QueueMessage(const std::wstring& filename,
                       const std::wstring& text,
                       std::wstring& error) const;

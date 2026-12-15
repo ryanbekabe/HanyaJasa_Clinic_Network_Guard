@@ -84,7 +84,7 @@ PlanProcessSampleTimes(
         1, intervalMinutes - 1);
     std::vector<std::uint32_t> minutes;
     const std::uint32_t requestedCount =
-        std::min<std::uint32_t>(2, sampleCount);
+        std::min<std::uint32_t>(10, sampleCount);
     while (minutes.size() < requestedCount) {
         const std::uint32_t candidate = minuteDistribution(generator);
         if (std::find(minutes.begin(), minutes.end(), candidate) ==

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <system_error>
 #include <vector>
 
@@ -15,7 +16,7 @@ namespace {
 
 constexpr wchar_t kTelegramHost[] = L"api.telegram.org";
 constexpr std::size_t kMaxTelegramResponse = 1024u * 1024u;
-constexpr std::size_t kMessageChunkSize = 3000;
+constexpr std::size_t kMaxReportFileBytes = 20u * 1024u * 1024u;
 constexpr auto kMinimumSendInterval = std::chrono::seconds(4);
 
 class HttpHandle {
@@ -113,34 +114,6 @@ bool IsValidBotToken(const std::wstring& token) {
     return true;
 }
 
-std::vector<std::wstring> SplitReport(const std::wstring& report) {
-    std::vector<std::wstring> chunks;
-    std::size_t start = 0;
-    while (start < report.size()) {
-        std::size_t end =
-            std::min(start + kMessageChunkSize, report.size());
-        if (end < report.size()) {
-            const std::size_t newline = report.rfind(L'\n', end);
-            if (newline != std::wstring::npos && newline > start) {
-                end = newline + 1;
-            }
-            if (end < report.size() && end > start &&
-                report[end - 1] >= 0xD800 &&
-                report[end - 1] <= 0xDBFF &&
-                report[end] >= 0xDC00 &&
-                report[end] <= 0xDFFF) {
-                --end;
-            }
-        }
-        chunks.push_back(report.substr(start, end - start));
-        start = end;
-    }
-    if (chunks.empty()) {
-        chunks.emplace_back();
-    }
-    return chunks;
-}
-
 std::wstring NewEventId() {
     FILETIME time{};
     GetSystemTimeAsFileTime(&time);
@@ -148,15 +121,6 @@ std::wstring NewEventId() {
     value.LowPart = time.dwLowDateTime;
     value.HighPart = time.dwHighDateTime;
     return std::to_wstring(value.QuadPart);
-}
-
-std::wstring QueueFilename(const std::wstring& eventId,
-                           std::size_t part) {
-    std::wstring partText = std::to_wstring(part);
-    if (partText.size() < 6) {
-        partText.insert(0, 6 - partText.size(), L'0');
-    }
-    return eventId + L"-" + partText + L".pending";
 }
 
 bool ParseBooleanOk(const std::string& response) {
@@ -200,6 +164,103 @@ unsigned ParseRetryAfter(const std::string& response) {
         ++start;
     }
     return static_cast<unsigned>(seconds);
+}
+
+bool PostTelegramRequest(const std::wstring& requestPath,
+                         const std::wstring& headers,
+                         const std::string& body,
+                         DWORD& statusCode,
+                         std::string& response,
+                         std::wstring& error) {
+    if (body.size() > static_cast<std::size_t>(
+                          std::numeric_limits<DWORD>::max())) {
+        error = L"Telegram request exceeded the supported size limit";
+        return false;
+    }
+
+    HttpHandle session(WinHttpOpen(
+        L"ClinicNetworkGuard/1.0",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        0));
+    if (!session.Get()) {
+        error = L"WinHttpOpen failed: " +
+                WindowsError(GetLastError());
+        return false;
+    }
+    WinHttpSetTimeouts(session.Get(), 10000, 10000, 15000, 30000);
+
+    HttpHandle connection(WinHttpConnect(
+        session.Get(), kTelegramHost, INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!connection.Get()) {
+        error = L"WinHttpConnect failed: " +
+                WindowsError(GetLastError());
+        return false;
+    }
+
+    HttpHandle request(WinHttpOpenRequest(
+        connection.Get(), L"POST", requestPath.c_str(), nullptr,
+        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE));
+    if (!request.Get()) {
+        error = L"WinHttpOpenRequest failed: " +
+                WindowsError(GetLastError());
+        return false;
+    }
+
+    if (!WinHttpSendRequest(
+            request.Get(), headers.c_str(),
+            static_cast<DWORD>(-1L),
+            const_cast<char*>(body.data()),
+            static_cast<DWORD>(body.size()),
+            static_cast<DWORD>(body.size()), 0) ||
+        !WinHttpReceiveResponse(request.Get(), nullptr)) {
+        error = L"Telegram HTTPS request failed: " +
+                WindowsError(GetLastError());
+        return false;
+    }
+
+    statusCode = 0;
+    DWORD statusSize = sizeof(statusCode);
+    if (!WinHttpQueryHeaders(
+            request.Get(),
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX,
+            &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
+        error = L"Unable to read Telegram HTTP status: " +
+                WindowsError(GetLastError());
+        return false;
+    }
+
+    response.clear();
+    for (;;) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request.Get(), &available)) {
+            error = L"Unable to read Telegram response: " +
+                    WindowsError(GetLastError());
+            return false;
+        }
+        if (available == 0) {
+            break;
+        }
+        if (response.size() + available > kMaxTelegramResponse) {
+            error = L"Telegram response exceeded the size limit";
+            return false;
+        }
+        const std::size_t oldSize = response.size();
+        response.resize(oldSize + available);
+        DWORD bytesRead = 0;
+        if (!WinHttpReadData(
+                request.Get(), response.data() + oldSize,
+                available, &bytesRead)) {
+            error = L"Unable to read Telegram response: " +
+                    WindowsError(GetLastError());
+            return false;
+        }
+        response.resize(oldSize + bytesRead);
+    }
+    return true;
 }
 
 } // namespace
@@ -266,29 +327,23 @@ void TelegramNotifier::Submit(const std::wstring& event,
     }
 
     const std::wstring eventId = NewEventId();
-    const std::vector<std::wstring> chunks = SplitReport(report);
-    for (std::size_t i = 0; i < chunks.size(); ++i) {
-        const std::wstring text =
-            L"[CLINIC NETWORK GUARD]\nEvent: " + event +
-            L"\nEvent ID: " + eventId +
-            L"\nPart: " + std::to_wstring(i + 1) +
-            L"/" + std::to_wstring(chunks.size()) +
-            L"\n\n" + chunks[i];
-        std::wstring error;
-        if (!QueueMessage(QueueFilename(eventId, i + 1),
-                          text, error)) {
-            logger_.Write(
-                L"TELEGRAM_QUEUE_ERROR",
-                L"\"event_id\":\"" + eventId +
-                    L"\",\"error\":\"" + error + L"\"");
-            return;
-        }
+    const std::wstring document =
+        L"[CLINIC NETWORK GUARD]\nEvent: " + event +
+        L"\nEvent ID: " + eventId + L"\n\n" + report;
+    std::wstring error;
+    if (!QueueMessage(eventId + L".document.pending",
+                      document, error)) {
+        logger_.Write(
+            L"TELEGRAM_QUEUE_ERROR",
+            L"\"event_id\":\"" + eventId +
+                L"\",\"error\":\"" + error + L"\"");
+        return;
     }
 
     logger_.Write(
         L"TELEGRAM_QUEUED",
         L"\"event_id\":\"" + eventId +
-            L"\",\"parts\":" + std::to_wstring(chunks.size()));
+            L"\",\"parts\":1,\"delivery\":\"document\"");
     condition_.notify_one();
 }
 
@@ -419,6 +474,23 @@ void TelegramNotifier::WorkerLoop() {
                 continue;
             }
 
+            const std::wstring queueName =
+                queuedFile.filename().wstring();
+            const std::wstring documentSuffix = L".document.pending";
+            const bool isDocument =
+                queueName.size() >= documentSuffix.size() &&
+                queueName.compare(
+                    queueName.size() - documentSuffix.size(),
+                    documentSuffix.size(), documentSuffix) == 0;
+            const std::wstring documentName =
+                isDocument
+                    ? L"ClinicNetworkGuard-" +
+                          queueName.substr(
+                              0, queueName.size() -
+                                     documentSuffix.size()) +
+                          L".txt"
+                    : L"";
+
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 condition_.wait_until(
@@ -431,7 +503,14 @@ void TelegramNotifier::WorkerLoop() {
 
             unsigned retryAfterSeconds = 0;
             std::wstring error;
-            if (SendTelegramMessage(text, retryAfterSeconds, error)) {
+            const bool sent =
+                isDocument
+                    ? SendTelegramDocument(
+                          documentName, text,
+                          retryAfterSeconds, error)
+                    : SendTelegramMessage(
+                          text, retryAfterSeconds, error);
+            if (sent) {
                 std::error_code removeError;
                 std::filesystem::remove(queuedFile, removeError);
                 if (removeError) {
@@ -491,88 +570,13 @@ bool TelegramNotifier::SendTelegramMessage(
 
     const std::wstring requestPath =
         L"/bot" + config_.telegramBotToken + L"/sendMessage";
-    HttpHandle session(WinHttpOpen(
-        L"ClinicNetworkGuard/1.0",
-        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        WINHTTP_NO_PROXY_NAME,
-        WINHTTP_NO_PROXY_BYPASS,
-        0));
-    if (!session.Get()) {
-        error = L"WinHttpOpen failed: " +
-                WindowsError(GetLastError());
-        return false;
-    }
-    WinHttpSetTimeouts(session.Get(), 10000, 10000, 15000, 15000);
-
-    HttpHandle connection(WinHttpConnect(
-        session.Get(), kTelegramHost, INTERNET_DEFAULT_HTTPS_PORT, 0));
-    if (!connection.Get()) {
-        error = L"WinHttpConnect failed: " +
-                WindowsError(GetLastError());
-        return false;
-    }
-
-    HttpHandle request(WinHttpOpenRequest(
-        connection.Get(), L"POST", requestPath.c_str(), nullptr,
-        WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-        WINHTTP_FLAG_SECURE));
-    if (!request.Get()) {
-        error = L"WinHttpOpenRequest failed: " +
-                WindowsError(GetLastError());
-        return false;
-    }
-
-    const wchar_t* headers =
-        L"Content-Type: application/x-www-form-urlencoded\r\n";
-    if (!WinHttpSendRequest(
-            request.Get(), headers, static_cast<DWORD>(-1L),
-            const_cast<char*>(body.data()),
-            static_cast<DWORD>(body.size()),
-            static_cast<DWORD>(body.size()), 0) ||
-        !WinHttpReceiveResponse(request.Get(), nullptr)) {
-        error = L"Telegram HTTPS request failed: " +
-                WindowsError(GetLastError());
-        return false;
-    }
-
     DWORD statusCode = 0;
-    DWORD statusSize = sizeof(statusCode);
-    if (!WinHttpQueryHeaders(
-            request.Get(),
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            WINHTTP_HEADER_NAME_BY_INDEX,
-            &statusCode, &statusSize, WINHTTP_NO_HEADER_INDEX)) {
-        error = L"Unable to read Telegram HTTP status: " +
-                WindowsError(GetLastError());
-        return false;
-    }
-
     std::string response;
-    for (;;) {
-        DWORD available = 0;
-        if (!WinHttpQueryDataAvailable(request.Get(), &available)) {
-            error = L"Unable to read Telegram response: " +
-                    WindowsError(GetLastError());
-            return false;
-        }
-        if (available == 0) {
-            break;
-        }
-        if (response.size() + available > kMaxTelegramResponse) {
-            error = L"Telegram response exceeded the size limit";
-            return false;
-        }
-        const std::size_t oldSize = response.size();
-        response.resize(oldSize + available);
-        DWORD bytesRead = 0;
-        if (!WinHttpReadData(request.Get(),
-                             response.data() + oldSize,
-                             available, &bytesRead)) {
-            error = L"Unable to read Telegram response: " +
-                    WindowsError(GetLastError());
-            return false;
-        }
-        response.resize(oldSize + bytesRead);
+    if (!PostTelegramRequest(
+            requestPath,
+            L"Content-Type: application/x-www-form-urlencoded\r\n",
+            body, statusCode, response, error)) {
+        return false;
     }
 
     if (statusCode == 429) {
@@ -585,6 +589,79 @@ bool TelegramNotifier::SendTelegramMessage(
     }
     if (!ParseBooleanOk(response)) {
         error = L"Telegram API did not accept the report";
+        return false;
+    }
+    return true;
+}
+
+bool TelegramNotifier::SendTelegramDocument(
+    const std::wstring& documentName,
+    const std::wstring& text,
+    unsigned& retryAfterSeconds,
+    std::wstring& error) const {
+    std::string utf8Text;
+    std::string utf8ChatId;
+    std::string utf8DocumentName;
+    if (!ToUtf8(text, utf8Text) ||
+        !ToUtf8(config_.telegramChatId, utf8ChatId) ||
+        !ToUtf8(documentName, utf8DocumentName)) {
+        error = L"Unable to encode Telegram document as UTF-8";
+        return false;
+    }
+    if (utf8Text.size() > kMaxReportFileBytes ||
+        utf8ChatId.find_first_of("\r\n") != std::string::npos ||
+        utf8DocumentName.find_first_of("\r\n\"") !=
+            std::string::npos) {
+        error = L"Telegram document or chat ID is invalid or too large";
+        return false;
+    }
+
+    std::string boundary =
+        "----ClinicNetworkGuard-" +
+        std::to_string(GetCurrentProcessId()) + "-" +
+        std::to_string(GetTickCount64());
+    while (utf8Text.find(boundary) != std::string::npos ||
+           utf8ChatId.find(boundary) != std::string::npos) {
+        boundary.push_back('x');
+    }
+
+    std::string body;
+    body.reserve(utf8Text.size() + utf8ChatId.size() +
+                 utf8DocumentName.size() + 512);
+    body += "--" + boundary + "\r\n";
+    body += "Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n";
+    body += utf8ChatId + "\r\n";
+    body += "--" + boundary + "\r\n";
+    body += "Content-Disposition: form-data; name=\"document\"; filename=\"" +
+            utf8DocumentName + "\"\r\n";
+    body += "Content-Type: text/plain; charset=utf-8\r\n\r\n";
+    body += utf8Text + "\r\n";
+    body += "--" + boundary + "--\r\n";
+
+    std::wstring wideBoundary(boundary.begin(), boundary.end());
+    const std::wstring headers =
+        L"Content-Type: multipart/form-data; boundary=" +
+        wideBoundary + L"\r\n";
+    const std::wstring requestPath =
+        L"/bot" + config_.telegramBotToken + L"/sendDocument";
+    DWORD statusCode = 0;
+    std::string response;
+    if (!PostTelegramRequest(
+            requestPath, headers, body,
+            statusCode, response, error)) {
+        return false;
+    }
+
+    if (statusCode == 429) {
+        retryAfterSeconds = ParseRetryAfter(response);
+    }
+    if (statusCode != HTTP_STATUS_OK) {
+        error = L"Telegram returned HTTP " +
+                std::to_wstring(statusCode);
+        return false;
+    }
+    if (!ParseBooleanOk(response)) {
+        error = L"Telegram API did not accept the report document";
         return false;
     }
     return true;

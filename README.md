@@ -130,7 +130,7 @@ sc.exe stop ClinicNetworkGuard
 sc.exe start ClinicNetworkGuard
 ```
 
-Telegram dinonaktifkan secara default. Jika aktif, aplikasi mengirim snapshot jaringan awal dan laporan berkala. Laporan mencakup label komputer, waktu lokal, nama/status adapter, DHCP, alamat IPv4/IPv6, gateway, dan DNS; laporan tidak mengirim isi file log lokal. Pesan yang belum terkirim disimpan sementara di `C:\ProgramData\ClinicNetworkGuard\queue\telegram`, dicoba kembali saat jaringan tersedia, dan dikirim dengan jeda minimal 4 detik untuk mengurangi risiko rate limit Telegram. File antrean yang berhasil dikirim dihapus. Pertimbangkan bahwa informasi konfigurasi jaringan akan dibagikan ke grup Telegram tersebut.
+Telegram dinonaktifkan secara default. Jika aktif, aplikasi mengirim snapshot jaringan awal dan laporan berkala sebagai satu lampiran `.txt` tanpa caption teks. Laporan mencakup label komputer, waktu lokal, nama/status adapter, DHCP, alamat IPv4/IPv6, gateway, dan DNS; laporan tidak mengirim isi file log lokal. Pesan yang belum terkirim disimpan sementara di `C:\ProgramData\ClinicNetworkGuard\queue\telegram`, dicoba kembali saat jaringan tersedia, dan dikirim dengan jeda minimal 4 detik untuk mengurangi risiko rate limit Telegram. File antrean yang berhasil dikirim dihapus. Pesan teks lama yang sudah ada di antrean tetap dikirim sebagai teks demi kompatibilitas. Pertimbangkan bahwa informasi konfigurasi jaringan akan dibagikan ke grup Telegram tersebut.
 
 Untuk kompatibilitas konfigurasi lama, nilai `bot_token` dan `chat_id` tanpa awalan `DPAPI:` masih diterima sebagai teks biasa. Gunakan nilai terenkripsi untuk konfigurasi baru.
 
@@ -145,7 +145,7 @@ include_command_line=false
 samples_per_report=1
 ```
 
-Pengumpulan proses berjalan sebagai sampling, bukan setiap polling jaringan. Dalam setiap interval laporan Telegram, aplikasi mengambil 1 sampel secara default; `samples_per_report=2` mengambil 2 sampel. Waktu pengambilan dipilih acak dalam interval. Sampel dicatat ke `network.log` saat diambil, disimpan sementara di memori, lalu dilampirkan pada laporan Telegram berkala berikutnya. Sampel proses tidak dikumpulkan terus-menerus selama interval.
+Pengumpulan proses berjalan sebagai sampling, bukan setiap polling jaringan. Dalam setiap interval laporan Telegram, aplikasi mengambil 1 sampel secara default; `samples_per_report` dapat diatur dari 1 sampai 10. Waktu pengambilan dipilih acak dan berbeda dalam interval. Sampel dicatat ke `network.log` saat diambil, disimpan sementara di memori, lalu dilampirkan pada laporan Telegram berkala berikutnya sebagai satu file. Sampel proses tidak dikumpulkan terus-menerus selama interval.
 
 `include_command_line=true` mencatat command line pada log lokal. Untuk menyertakannya ke Telegram juga, atur `include_process_command_line=true` pada bagian `[telegram]`. Command line dapat berisi password, token, atau data sensitif; biarkan kedua opsi ini `false` kecuali memang diperlukan.
 
