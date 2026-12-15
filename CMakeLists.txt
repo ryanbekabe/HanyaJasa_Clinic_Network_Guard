@@ -14,6 +14,7 @@ add_executable(ClinicNetworkGuard
     src/config.cpp
     src/logger.cpp
     src/network_monitor.cpp
+    src/process_monitor.cpp
     src/updater.cpp
     src/telegram.cpp
 )

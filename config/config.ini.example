@@ -10,9 +10,14 @@ debounce_seconds=5
 enabled=true
 check_interval_hours=6
 
+[process_monitor]
+enabled=false
+include_command_line=false
+
 [telegram]
 enabled=false
 report_interval_hours=1
+include_process_command_line=false
 bot_token=
 chat_id=
 

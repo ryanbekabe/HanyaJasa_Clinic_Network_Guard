@@ -14,6 +14,9 @@ struct Config {
     std::uint32_t telegramReportIntervalSeconds = 60u * 60u;
     bool autoUpdateEnabled = true;
     bool telegramEnabled = false;
+    bool processNetworkActivityEnabled = false;
+    bool processCommandLineEnabled = false;
+    bool telegramIncludeProcessCommandLine = false;
     std::wstring telegramCredentialError;
     std::wstring telegramBotToken;
     std::wstring telegramChatId;

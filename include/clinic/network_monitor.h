@@ -27,8 +27,21 @@ struct AdapterSnapshot {
     std::vector<std::wstring> dnsServers;
 };
 
+struct ProcessNetworkActivity {
+    std::uint32_t processId = 0;
+    std::wstring processName;
+    std::wstring executablePath;
+    std::wstring commandLine;
+    std::wstring protocol;
+    std::wstring state;
+    std::wstring localEndpoint;
+    std::wstring remoteEndpoint;
+};
+
 struct NetworkSnapshot {
     std::vector<AdapterSnapshot> adapters;
+    std::vector<ProcessNetworkActivity> processNetworkActivity;
+    std::wstring processActivityError;
 };
 
 class NetworkMonitor {
@@ -36,7 +49,9 @@ public:
     NetworkMonitor() = default;
 
     bool Collect(NetworkSnapshot& snapshot,
-                 std::wstring& error) const;
+                 std::wstring& error,
+                 bool includeProcessNetworkActivity = false,
+                 bool includeProcessCommandLine = false) const;
 };
 
 } // namespace clinic

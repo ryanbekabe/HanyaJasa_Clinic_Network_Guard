@@ -82,6 +82,12 @@ Config LoadConfig(const std::filesystem::path& path) {
                 telegramReportIntervalHours <= 168
             ? telegramReportIntervalHours * 60u * 60u
             : 60u * 60u;
+    config.processNetworkActivityEnabled =
+        ReadBool(ini, L"process_monitor", L"enabled", false);
+    config.processCommandLineEnabled =
+        ReadBool(ini, L"process_monitor", L"include_command_line", false);
+    config.telegramIncludeProcessCommandLine =
+        ReadBool(ini, L"telegram", L"include_process_command_line", false);
     const std::wstring configuredBotToken =
         ReadIniValue(ini, L"telegram", L"bot_token", L"");
     const std::wstring configuredChatId =

@@ -1,4 +1,5 @@
 #include "clinic/network_monitor.h"
+#include "process_monitor.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -68,7 +69,9 @@ std::wstring GuidText(const GUID& guid) {
 namespace clinic {
 
 bool NetworkMonitor::Collect(NetworkSnapshot& snapshot,
-                             std::wstring& error) const {
+                             std::wstring& error,
+                             bool includeProcessNetworkActivity,
+                             bool includeProcessCommandLine) const {
     ULONG bufferSize = 15 * 1024;
     std::vector<unsigned char> buffer(bufferSize);
     DWORD result = NO_ERROR;
@@ -151,6 +154,15 @@ bool NetworkMonitor::Collect(NetworkSnapshot& snapshot,
 
         snapshot.adapters.push_back(std::move(item));
         adapter = adapter->Next;
+    }
+
+    if (includeProcessNetworkActivity) {
+        std::wstring processError;
+        if (!CollectProcessNetworkActivity(
+                snapshot.processNetworkActivity,
+                includeProcessCommandLine, processError)) {
+            snapshot.processActivityError = std::move(processError);
+        }
     }
 
     return true;

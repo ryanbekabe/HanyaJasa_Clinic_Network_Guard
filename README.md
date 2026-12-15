@@ -6,6 +6,7 @@ Windows Service C++ x64 untuk memantau perubahan jaringan pada komputer klinik.
 
 - Baseline jaringan saat startup.
 - Deteksi IPv4, IPv6, gateway, DNS, DHCP, status adapter, dan route default.
+- Pemantauan koneksi TCP/UDP per proses secara opsional.
 - Log JSON Lines lokal dengan rotasi berdasarkan ukuran.
 - Mode `--console` untuk pengujian tanpa instalasi service.
 - Instalasi service dari `--install` dengan konfirmasi dan penyalinan ke folder permanen.
@@ -130,3 +131,17 @@ sc.exe start ClinicNetworkGuard
 Telegram dinonaktifkan secara default. Jika aktif, aplikasi mengirim snapshot jaringan awal dan laporan berkala. Laporan mencakup label komputer, waktu lokal, nama/status adapter, DHCP, alamat IPv4/IPv6, gateway, dan DNS; laporan tidak mengirim isi file log lokal. Pesan yang belum terkirim disimpan sementara di `C:\ProgramData\ClinicNetworkGuard\queue\telegram` dan dicoba kembali saat jaringan tersedia. Pertimbangkan bahwa informasi konfigurasi jaringan akan dibagikan ke grup Telegram tersebut.
 
 Untuk kompatibilitas konfigurasi lama, nilai `bot_token` dan `chat_id` tanpa awalan `DPAPI:` masih diterima sebagai teks biasa. Gunakan nilai terenkripsi untuk konfigurasi baru.
+
+### Aktivitas jaringan per aplikasi
+
+Fitur ini nonaktif secara default. Untuk mencatat nama proses, PID, path executable, endpoint lokal/remote TCP dan UDP ke `network.log`, tambahkan:
+
+```ini
+[process_monitor]
+enabled=true
+include_command_line=true
+```
+
+Snapshot Telegram berkala menyertakan nama proses, path, dan koneksi. Untuk memasukkan command line ke Telegram juga, tambahkan `include_process_command_line=true` pada bagian `[telegram]`. Command line dapat berisi password, token, atau data sensitif; aktifkan `include_command_line` dan pengiriman command line ke Telegram hanya jika memang diperlukan. Pengiriman command line harus diaktifkan terpisah dari pencatatan lokal.
+
+TCP yang ditampilkan adalah koneksi berstatus `ESTABLISHED`, bukan bukti bahwa byte sedang dikirim tepat saat pengambilan snapshot. Entri UDP menunjukkan socket yang terikat ke port lokal; tabel Windows tidak menunjukkan peer atau memastikan socket itu sedang mengirim. Path atau command line proses yang dilindungi Windows mungkin tidak tersedia.
