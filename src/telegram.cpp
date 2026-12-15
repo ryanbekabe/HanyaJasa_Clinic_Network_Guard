@@ -16,6 +16,7 @@ namespace {
 constexpr wchar_t kTelegramHost[] = L"api.telegram.org";
 constexpr std::size_t kMaxTelegramResponse = 1024u * 1024u;
 constexpr std::size_t kMessageChunkSize = 3000;
+constexpr auto kMinimumSendInterval = std::chrono::seconds(4);
 
 class HttpHandle {
 public:
@@ -341,6 +342,8 @@ bool TelegramNotifier::QueueMessage(const std::wstring& filename,
 
 void TelegramNotifier::WorkerLoop() {
     unsigned backoffSeconds = 10;
+    auto nextAllowedSend =
+        std::chrono::steady_clock::time_point::min();
     while (true) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -387,18 +390,24 @@ void TelegramNotifier::WorkerLoop() {
 
         bool retryLater = false;
         for (const auto& queuedFile : pending) {
-            std::ifstream input(queuedFile, std::ios::binary);
-            if (!input.is_open()) {
-                logger_.Write(
-                    L"TELEGRAM_QUEUE_ERROR",
-                    L"\"error\":\"Unable to open queued Telegram report\"");
-                continue;
+            std::string bytes;
+            bool readError = false;
+            {
+                std::ifstream input(queuedFile, std::ios::binary);
+                if (!input.is_open()) {
+                    logger_.Write(
+                        L"TELEGRAM_QUEUE_ERROR",
+                        L"\"error\":\"Unable to open queued Telegram report\"");
+                    continue;
+                }
+                bytes.assign(
+                    std::istreambuf_iterator<char>(input),
+                    std::istreambuf_iterator<char>());
+                readError = input.bad();
             }
-            const std::string bytes(
-                (std::istreambuf_iterator<char>(input)),
-                std::istreambuf_iterator<char>());
+
             std::wstring text;
-            if (input.bad() || !FromUtf8(bytes, text)) {
+            if (readError || !FromUtf8(bytes, text)) {
                 logger_.Write(
                     L"TELEGRAM_QUEUE_ERROR",
                     L"\"error\":\"Unable to read or decode queued Telegram report\"");
@@ -410,6 +419,16 @@ void TelegramNotifier::WorkerLoop() {
                 continue;
             }
 
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                condition_.wait_until(
+                    lock, nextAllowedSend,
+                    [this] { return stopRequested_; });
+                if (stopRequested_) {
+                    return;
+                }
+            }
+
             unsigned retryAfterSeconds = 0;
             std::wstring error;
             if (SendTelegramMessage(text, retryAfterSeconds, error)) {
@@ -418,10 +437,14 @@ void TelegramNotifier::WorkerLoop() {
                 if (removeError) {
                     logger_.Write(
                         L"TELEGRAM_QUEUE_ERROR",
-                        L"\"error\":\"Message was sent but its queue file could not be removed\"");
+                        L"\"error\":\"Message was sent but its queue file could not be removed: " +
+                            std::to_wstring(removeError.value()) + L"\"");
                 } else {
                     logger_.Write(L"TELEGRAM_SENT", L"");
                 }
+                nextAllowedSend =
+                    std::chrono::steady_clock::now() +
+                    kMinimumSendInterval;
                 backoffSeconds = 10;
                 continue;
             }

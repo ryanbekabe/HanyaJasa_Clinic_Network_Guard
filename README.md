@@ -130,7 +130,7 @@ sc.exe stop ClinicNetworkGuard
 sc.exe start ClinicNetworkGuard
 ```
 
-Telegram dinonaktifkan secara default. Jika aktif, aplikasi mengirim snapshot jaringan awal dan laporan berkala. Laporan mencakup label komputer, waktu lokal, nama/status adapter, DHCP, alamat IPv4/IPv6, gateway, dan DNS; laporan tidak mengirim isi file log lokal. Pesan yang belum terkirim disimpan sementara di `C:\ProgramData\ClinicNetworkGuard\queue\telegram` dan dicoba kembali saat jaringan tersedia. Pertimbangkan bahwa informasi konfigurasi jaringan akan dibagikan ke grup Telegram tersebut.
+Telegram dinonaktifkan secara default. Jika aktif, aplikasi mengirim snapshot jaringan awal dan laporan berkala. Laporan mencakup label komputer, waktu lokal, nama/status adapter, DHCP, alamat IPv4/IPv6, gateway, dan DNS; laporan tidak mengirim isi file log lokal. Pesan yang belum terkirim disimpan sementara di `C:\ProgramData\ClinicNetworkGuard\queue\telegram`, dicoba kembali saat jaringan tersedia, dan dikirim dengan jeda minimal 4 detik untuk mengurangi risiko rate limit Telegram. File antrean yang berhasil dikirim dihapus. Pertimbangkan bahwa informasi konfigurasi jaringan akan dibagikan ke grup Telegram tersebut.
 
 Untuk kompatibilitas konfigurasi lama, nilai `bot_token` dan `chat_id` tanpa awalan `DPAPI:` masih diterima sebagai teks biasa. Gunakan nilai terenkripsi untuk konfigurasi baru.
 
