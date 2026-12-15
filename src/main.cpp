@@ -103,15 +103,13 @@ PlanProcessSampleTimes(
 }
 
 std::wstring NetworkReport(
-    const std::wstring& event,
     const clinic::Config& config,
     const clinic::NetworkSnapshot& snapshot,
     const std::vector<ProcessActivitySample>& processSamples) {
     SYSTEMTIME now{};
     GetLocalTime(&now);
     std::wstringstream report;
-    report << L"Event: " << event << L"\n"
-           << L"Computer: " << config.computerLabel << L"\n"
+    report << L"Computer: " << config.computerLabel << L"\n"
            << L"Time: " << now.wYear << L'-'
            << std::setw(2) << std::setfill(L'0') << now.wMonth << L'-'
            << std::setw(2) << now.wDay << L' '
@@ -440,6 +438,40 @@ bool MonitorLoop(clinic::Logger& logger,
             if (!haveBaseline) {
                 baseline = std::move(current);
                 haveBaseline = true;
+                std::vector<ProcessActivitySample> initialProcessSamples;
+                if (config.processNetworkActivityEnabled) {
+                    clinic::NetworkSnapshot processSnapshot;
+                    std::wstring sampleError;
+                    if (!monitor.Collect(
+                            processSnapshot, sampleError, true,
+                            config.processCommandLineEnabled)) {
+                        logger.Write(
+                            L"PROCESS_ACTIVITY_INITIAL_SAMPLE_ERROR",
+                            L"\"error\":\"" +
+                                JsonEscape(sampleError) + L"\"");
+                    } else if (!processSnapshot.processActivityError.empty()) {
+                        logger.Write(
+                            L"PROCESS_ACTIVITY_INITIAL_SAMPLE_ERROR",
+                            L"\"error\":\"" +
+                                JsonEscape(
+                                    processSnapshot.processActivityError) +
+                                L"\"");
+                    } else {
+                        ProcessActivitySample sample;
+                        GetLocalTime(&sample.capturedAt);
+                        logger.Write(
+                            L"PROCESS_ACTIVITY_INITIAL_SAMPLE",
+                            L"\"computer\":\"" +
+                                JsonEscape(config.computerLabel) +
+                                L"\"," + SnapshotJson(
+                                              processSnapshot,
+                                              config.processCommandLineEnabled));
+                        sample.activities = std::move(
+                            processSnapshot.processNetworkActivity);
+                        initialProcessSamples.push_back(
+                            std::move(sample));
+                    }
+                }
                 logger.Write(
                     L"INITIAL_SNAPSHOT",
                     L"\"computer\":\"" +
@@ -451,7 +483,8 @@ bool MonitorLoop(clinic::Logger& logger,
                     telegram->Submit(
                         L"INITIAL_SNAPSHOT",
                         NetworkReport(
-                            L"INITIAL_SNAPSHOT", config, baseline, {}));
+                            config, baseline,
+                            initialProcessSamples));
                 }
                 const auto windowStart =
                     std::chrono::steady_clock::now();
@@ -532,8 +565,7 @@ bool MonitorLoop(clinic::Logger& logger,
             telegram->Submit(
                 L"PERIODIC_SNAPSHOT",
                 NetworkReport(
-                    L"PERIODIC_SNAPSHOT", config, baseline,
-                    processSamples));
+                    config, baseline, processSamples));
             processSamples.clear();
             const auto windowStart = std::chrono::steady_clock::now();
             nextTelegramReport =

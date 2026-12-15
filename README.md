@@ -145,7 +145,7 @@ include_command_line=false
 samples_per_report=1
 ```
 
-Pengumpulan proses berjalan sebagai sampling, bukan setiap polling jaringan. Dalam setiap interval laporan Telegram, aplikasi mengambil 1 sampel secara default; `samples_per_report` dapat diatur dari 1 sampai 10. Waktu pengambilan dipilih acak dan berbeda dalam interval. Sampel dicatat ke `network.log` saat diambil, disimpan sementara di memori, lalu dilampirkan pada laporan Telegram berkala berikutnya sebagai satu file. Sampel proses tidak dikumpulkan terus-menerus selama interval.
+Pengumpulan proses berjalan sebagai sampling, bukan setiap polling jaringan. Saat service mulai, lampiran snapshot awal langsung memuat satu sampel proses. Dalam setiap interval laporan Telegram berikutnya, aplikasi mengambil 1 sampel secara default; `samples_per_report` dapat diatur dari 1 sampai 10. Waktu pengambilan dipilih acak dan berbeda dalam interval. Sampel dicatat ke `network.log` saat diambil, disimpan sementara di memori, lalu dilampirkan pada laporan berkala sebagai satu file. Sampel proses tidak dikumpulkan terus-menerus selama interval.
 
 `include_command_line=true` mencatat command line pada log lokal. Untuk menyertakannya ke Telegram juga, atur `include_process_command_line=true` pada bagian `[telegram]`. Command line dapat berisi password, token, atau data sensitif; biarkan kedua opsi ini `false` kecuali memang diperlukan.
 
