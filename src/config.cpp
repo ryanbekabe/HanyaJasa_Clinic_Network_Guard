@@ -28,6 +28,26 @@ std::uint32_t ReadUint(const wchar_t* path,
                                        : defaultValue;
 }
 
+bool ReadBool(const wchar_t* path,
+              const wchar_t* section,
+              const wchar_t* key,
+              bool defaultValue) {
+    const std::wstring value =
+        ReadIniValue(path, section, key,
+                     defaultValue ? L"true" : L"false");
+    if (_wcsicmp(value.c_str(), L"true") == 0 ||
+        _wcsicmp(value.c_str(), L"yes") == 0 ||
+        value == L"1") {
+        return true;
+    }
+    if (_wcsicmp(value.c_str(), L"false") == 0 ||
+        _wcsicmp(value.c_str(), L"no") == 0 ||
+        value == L"0") {
+        return false;
+    }
+    return defaultValue;
+}
+
 } // namespace
 
 namespace clinic {
@@ -44,6 +64,14 @@ Config LoadConfig(const std::filesystem::path& path) {
         ReadUint(ini, L"monitor", L"snapshot_interval_seconds", 5);
     config.debounceSeconds =
         ReadUint(ini, L"monitor", L"debounce_seconds", 5);
+    config.autoUpdateEnabled =
+        ReadBool(ini, L"updates", L"enabled", true);
+    const std::uint32_t updateCheckHours =
+        ReadUint(ini, L"updates", L"check_interval_hours", 6);
+    config.updateCheckIntervalSeconds =
+        updateCheckHours >= 1 && updateCheckHours <= 168
+            ? updateCheckHours * 60u * 60u
+            : 6u * 60u * 60u;
 
     const std::wstring logDirectory =
         ReadIniValue(ini, L"logging", L"directory",

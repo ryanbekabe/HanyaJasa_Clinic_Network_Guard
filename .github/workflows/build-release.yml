@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - main
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
@@ -30,6 +28,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force release | Out-Null
           Copy-Item build/Release/ClinicNetworkGuard.exe release/
+          Copy-Item build/Release/ClinicNetworkGuardUpdater.exe release/
           Copy-Item config/config.ini.example release/config.ini
           Copy-Item README.md release/
           Compress-Archive -Path release/* -DestinationPath ClinicNetworkGuard-x64.zip -Force

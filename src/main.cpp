@@ -1,12 +1,14 @@
 #include "clinic/config.h"
 #include "clinic/logger.h"
 #include "clinic/network_monitor.h"
+#include "clinic/updater.h"
 
 #include <windows.h>
 #include <winsvc.h>
 #include <shellapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -150,7 +152,7 @@ std::wstring JsonAddressArray(
 
 SERVICE_STATUS g_status{};
 SERVICE_STATUS_HANDLE g_statusHandle = nullptr;
-volatile bool g_running = true;
+std::atomic_bool g_running = true;
 
 void SetStatus(DWORD state, DWORD win32ExitCode = NO_ERROR) {
     g_status.dwCurrentState = state;
@@ -166,14 +168,74 @@ void WINAPI ServiceControl(DWORD control) {
     }
 }
 
-void MonitorLoop(clinic::Logger& logger,
-                 const clinic::Config& config) {
+bool MonitorLoop(clinic::Logger& logger,
+                 const clinic::Config& config,
+                 bool allowUpdates) {
     clinic::NetworkMonitor monitor;
     clinic::NetworkSnapshot baseline;
     bool haveBaseline = false;
     auto lastChange = std::chrono::steady_clock::now();
+    auto nextUpdateCheck = std::chrono::steady_clock::now() +
+                           std::chrono::seconds(60);
 
     while (g_running) {
+        const auto now = std::chrono::steady_clock::now();
+        if (allowUpdates && config.autoUpdateEnabled &&
+            now >= nextUpdateCheck) {
+            std::wstring latestVersion;
+            std::wstring updateError;
+            bool updateAvailable = false;
+            if (!clinic::CheckLatestRelease(
+                    clinic::CurrentVersion(), latestVersion,
+                    updateAvailable, updateError)) {
+                logger.Write(
+                    L"UPDATE_CHECK_ERROR",
+                    L"\"error\":\"" + JsonEscape(updateError) + L"\"");
+                nextUpdateCheck =
+                    now + std::chrono::minutes(15);
+            } else if (!updateAvailable) {
+                nextUpdateCheck =
+                    now + std::chrono::seconds(
+                              std::max<std::uint32_t>(
+                                  60, config.updateCheckIntervalSeconds));
+            } else {
+                std::filesystem::path stagedApplication;
+                std::filesystem::path stagedUpdater;
+                const std::filesystem::path stagingRoot =
+                    L"C:\\ProgramData\\ClinicNetworkGuard\\updates";
+                if (!clinic::StageRelease(
+                        latestVersion, stagingRoot,
+                        stagedApplication, stagedUpdater,
+                        updateError)) {
+                    logger.Write(
+                        L"UPDATE_DOWNLOAD_ERROR",
+                        L"\"version\":\"" + JsonEscape(latestVersion) +
+                            L"\",\"error\":\"" +
+                            JsonEscape(updateError) + L"\"");
+                    nextUpdateCheck =
+                        now + std::chrono::minutes(15);
+                } else if (!clinic::LaunchStagedUpdate(
+                               stagedApplication, stagedUpdater,
+                               updateError)) {
+                    logger.Write(
+                        L"UPDATE_LAUNCH_ERROR",
+                        L"\"version\":\"" + JsonEscape(latestVersion) +
+                            L"\",\"error\":\"" +
+                            JsonEscape(updateError) + L"\"");
+                    nextUpdateCheck =
+                        now + std::chrono::minutes(15);
+                } else {
+                    logger.Write(
+                        L"UPDATE_STARTED",
+                        L"\"current_version\":\"" +
+                            JsonEscape(clinic::CurrentVersion()) +
+                            L"\",\"new_version\":\"" +
+                            JsonEscape(latestVersion) + L"\"");
+                    return true;
+                }
+            }
+        }
+
         clinic::NetworkSnapshot current;
         std::wstring error;
         if (!monitor.Collect(current, error)) {
@@ -188,10 +250,10 @@ void MonitorLoop(clinic::Logger& logger,
                     JsonEscape(config.computerLabel) +
                     L"\"," + SnapshotJson(baseline));
         } else if (!SnapshotsEqual(baseline, current)) {
-            const auto now = std::chrono::steady_clock::now();
+            const auto changeTime = std::chrono::steady_clock::now();
             const auto elapsed =
                 std::chrono::duration_cast<std::chrono::seconds>(
-                    now - lastChange)
+                    changeTime - lastChange)
                     .count();
             if (elapsed >= static_cast<long long>(
                               config.debounceSeconds)) {
@@ -201,7 +263,7 @@ void MonitorLoop(clinic::Logger& logger,
                         JsonEscape(config.computerLabel) +
                         L"\"," + SnapshotJson(current));
                 baseline = std::move(current);
-                lastChange = now;
+                lastChange = changeTime;
             }
         }
 
@@ -213,6 +275,7 @@ void MonitorLoop(clinic::Logger& logger,
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
     }
+    return false;
 }
 
 void WINAPI ServiceMain(DWORD,
@@ -237,7 +300,9 @@ void WINAPI ServiceMain(DWORD,
                           config.rotatedFiles);
 
     SetStatus(SERVICE_RUNNING);
-    MonitorLoop(logger, config);
+    if (MonitorLoop(logger, config, true)) {
+        SetStatus(SERVICE_STOP_PENDING);
+    }
     SetStatus(SERVICE_STOPPED);
 }
 
@@ -248,7 +313,7 @@ int ConsoleMode(const clinic::Config& config) {
                           config.logMaxSizeBytes,
                           config.rotatedFiles);
     std::thread worker([&logger, &config]() {
-        MonitorLoop(logger, config);
+        MonitorLoop(logger, config, false);
     });
     std::wcout << L"Press Ctrl+C to stop.\n";
     std::wcin.get();
@@ -268,6 +333,8 @@ bool InstallService() {
 
     wchar_t executable[MAX_PATH]{};
     GetModuleFileNameW(nullptr, executable, MAX_PATH);
+    const std::wstring binaryPath =
+        L"\"" + std::wstring(executable) + L"\"";
 
     SC_HANDLE service = CreateServiceW(
         scm,
@@ -277,7 +344,7 @@ bool InstallService() {
         SERVICE_WIN32_OWN_PROCESS,
         SERVICE_AUTO_START,
         SERVICE_ERROR_NORMAL,
-        executable,
+        binaryPath.c_str(),
         nullptr,
         nullptr,
         nullptr,
@@ -374,12 +441,37 @@ int RunApplication(int argc, wchar_t* argv[]) {
         if (command == L"--status") {
             return ShowStatus() ? 0 : 1;
         }
+        if (command == L"--version") {
+            std::wcout << clinic::CurrentVersion() << L"\n";
+            return 0;
+        }
+        if (command == L"--check-update") {
+            std::wstring latestVersion;
+            std::wstring error;
+            bool updateAvailable = false;
+            if (!clinic::CheckLatestRelease(
+                    clinic::CurrentVersion(), latestVersion,
+                    updateAvailable, error)) {
+                std::wcerr << L"Update check failed: "
+                           << error << L"\n";
+                return 1;
+            }
+            std::wcout << L"Current version: "
+                       << clinic::CurrentVersion() << L"\n"
+                       << L"Latest version: " << latestVersion << L"\n"
+                       << (updateAvailable
+                               ? L"Update available.\n"
+                               : L"Already up to date.\n");
+            return 0;
+        }
         std::wcout
             << L"Usage:\n"
             << L"  --console\n"
             << L"  --install\n"
             << L"  --uninstall\n"
-            << L"  --status\n";
+            << L"  --status\n"
+            << L"  --version\n"
+            << L"  --check-update\n";
         return 1;
     }
 

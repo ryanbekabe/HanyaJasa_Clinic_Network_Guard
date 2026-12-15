@@ -6,6 +6,10 @@ log_level=INFO
 snapshot_interval_seconds=5
 debounce_seconds=5
 
+[updates]
+enabled=true
+check_interval_hours=6
+
 [logging]
 directory=C:\ProgramData\ClinicNetworkGuard\logs
 max_file_size_mb=10

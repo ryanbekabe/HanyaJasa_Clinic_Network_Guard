@@ -1,0 +1,52 @@
+name: Build and release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Configure and build x64 Release
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          if ($env:RELEASE_VERSION -notmatch '^v\d+\.\d+\.\d+(-[A-Za-z0-9._-]+)?$') { throw "Release tag is not a supported version." }
+          cmake -S . -B build -A x64 "-DCLINIC_NETWORK_GUARD_VERSION=$env:RELEASE_VERSION"
+          cmake --build build --config Release
+
+      - name: Package release files
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_VERSION
+          New-Item -ItemType Directory -Force -Path release/ClinicNetworkGuard/config | Out-Null
+          Copy-Item build/Release/ClinicNetworkGuard.exe release/ClinicNetworkGuard/
+          Copy-Item build/Release/ClinicNetworkGuardUpdater.exe release/ClinicNetworkGuard/
+          Copy-Item config/config.ini.example release/ClinicNetworkGuard/config/
+          Copy-Item README.md release/ClinicNetworkGuard/
+          Compress-Archive -Path release/ClinicNetworkGuard -DestinationPath "ClinicNetworkGuard-$tag-windows-x64.zip"
+          $appName = "ClinicNetworkGuard-$tag-windows-x64.exe"
+          $updaterName = "ClinicNetworkGuardUpdater-$tag-windows-x64.exe"
+          Copy-Item build/Release/ClinicNetworkGuard.exe $appName
+          Copy-Item build/Release/ClinicNetworkGuardUpdater.exe $updaterName
+          "$((Get-FileHash $appName -Algorithm SHA256).Hash)  $appName" | Set-Content "$appName.sha256" -Encoding ascii
+          "$((Get-FileHash $updaterName -Algorithm SHA256).Hash)  $updaterName" | Set-Content "$updaterName.sha256" -Encoding ascii
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_VERSION
+          gh release create "$tag" "ClinicNetworkGuard-$tag-windows-x64.zip" "ClinicNetworkGuard-$tag-windows-x64.exe" "ClinicNetworkGuard-$tag-windows-x64.exe.sha256" "ClinicNetworkGuardUpdater-$tag-windows-x64.exe" "ClinicNetworkGuardUpdater-$tag-windows-x64.exe.sha256" --generate-notes
