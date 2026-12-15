@@ -16,6 +16,7 @@ struct Config {
     bool telegramEnabled = false;
     bool processNetworkActivityEnabled = false;
     bool processCommandLineEnabled = false;
+    std::uint32_t processSamplesPerReport = 1;
     bool telegramIncludeProcessCommandLine = false;
     std::wstring telegramCredentialError;
     std::wstring telegramBotToken;

@@ -141,9 +141,12 @@ Fitur ini nonaktif secara default. Untuk mencatat nama proses, PID, path executa
 ```ini
 [process_monitor]
 enabled=true
-include_command_line=true
+include_command_line=false
+samples_per_report=1
 ```
 
-Snapshot Telegram berkala menyertakan nama proses, path, dan koneksi. Untuk memasukkan command line ke Telegram juga, tambahkan `include_process_command_line=true` pada bagian `[telegram]`. Command line dapat berisi password, token, atau data sensitif; aktifkan `include_command_line` dan pengiriman command line ke Telegram hanya jika memang diperlukan. Pengiriman command line harus diaktifkan terpisah dari pencatatan lokal.
+Pengumpulan proses berjalan sebagai sampling, bukan setiap polling jaringan. Dalam setiap interval laporan Telegram, aplikasi mengambil 1 sampel secara default; `samples_per_report=2` mengambil 2 sampel. Waktu pengambilan dipilih acak dalam interval. Sampel dicatat ke `network.log` saat diambil, disimpan sementara di memori, lalu dilampirkan pada laporan Telegram berkala berikutnya. Sampel proses tidak dikumpulkan terus-menerus selama interval.
+
+`include_command_line=true` mencatat command line pada log lokal. Untuk menyertakannya ke Telegram juga, atur `include_process_command_line=true` pada bagian `[telegram]`. Command line dapat berisi password, token, atau data sensitif; biarkan kedua opsi ini `false` kecuali memang diperlukan.
 
 TCP yang ditampilkan adalah koneksi berstatus `ESTABLISHED`, bukan bukti bahwa byte sedang dikirim tepat saat pengambilan snapshot. Entri UDP menunjukkan socket yang terikat ke port lokal; tabel Windows tidak menunjukkan peer atau memastikan socket itu sedang mengirim. Path atau command line proses yang dilindungi Windows mungkin tidak tersedia.

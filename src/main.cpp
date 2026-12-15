@@ -19,6 +19,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <random>
 #include <sstream>
 #include <system_error>
 #include <thread>
@@ -63,10 +64,49 @@ std::wstring JoinValues(const std::vector<std::wstring>& values) {
     return result.empty() ? L"none" : result;
 }
 
+struct ProcessActivitySample {
+    SYSTEMTIME capturedAt{};
+    std::vector<clinic::ProcessNetworkActivity> activities;
+};
+
+std::vector<std::chrono::steady_clock::time_point>
+PlanProcessSampleTimes(
+    std::chrono::steady_clock::time_point windowStart,
+    std::uint32_t intervalSeconds,
+    std::uint32_t sampleCount) {
+    const std::uint32_t intervalMinutes = intervalSeconds / 60;
+    if (intervalMinutes < 2) {
+        return {};
+    }
+
+    static std::mt19937 generator(std::random_device{}());
+    std::uniform_int_distribution<std::uint32_t> minuteDistribution(
+        1, intervalMinutes - 1);
+    std::vector<std::uint32_t> minutes;
+    const std::uint32_t requestedCount =
+        std::min<std::uint32_t>(2, sampleCount);
+    while (minutes.size() < requestedCount) {
+        const std::uint32_t candidate = minuteDistribution(generator);
+        if (std::find(minutes.begin(), minutes.end(), candidate) ==
+            minutes.end()) {
+            minutes.push_back(candidate);
+        }
+    }
+    std::sort(minutes.begin(), minutes.end());
+
+    std::vector<std::chrono::steady_clock::time_point> schedule;
+    schedule.reserve(minutes.size());
+    for (const std::uint32_t minute : minutes) {
+        schedule.push_back(windowStart + std::chrono::minutes(minute));
+    }
+    return schedule;
+}
+
 std::wstring NetworkReport(
     const std::wstring& event,
     const clinic::Config& config,
-    const clinic::NetworkSnapshot& snapshot) {
+    const clinic::NetworkSnapshot& snapshot,
+    const std::vector<ProcessActivitySample>& processSamples) {
     SYSTEMTIME now{};
     GetLocalTime(&now);
     std::wstringstream report;
@@ -92,28 +132,44 @@ std::wstring NetworkReport(
                << L"  DNS: " << JoinValues(adapter.dnsServers) << L"\n";
     }
 
-    report << L"\nProcess network activity:\n";
+    report << L"\nProcess network samples:\n";
     if (!config.processNetworkActivityEnabled) {
         report << L"  disabled in config\n";
-    } else if (!snapshot.processActivityError.empty()) {
-        report << L"  unavailable: "
-               << snapshot.processActivityError << L"\n";
-    } else if (snapshot.processNetworkActivity.empty()) {
-        report << L"  none\n";
+    } else if (processSamples.empty()) {
+        report << L"  no samples captured in this interval\n";
     }
-    for (const auto& activity : snapshot.processNetworkActivity) {
-        report << L"  " << activity.processName
-               << L" (PID " << activity.processId << L")\n"
-               << L"    Path: " << activity.executablePath << L"\n"
-               << L"    Protocol/state: " << activity.protocol << L"/"
-               << activity.state << L"\n"
-               << L"    Local: " << activity.localEndpoint << L"\n";
-        if (activity.protocol == L"TCP") {
-            report << L"    Remote: " << activity.remoteEndpoint << L"\n";
+    for (std::size_t sampleIndex = 0;
+         sampleIndex < processSamples.size(); ++sampleIndex) {
+        const SYSTEMTIME& capturedAt =
+            processSamples[sampleIndex].capturedAt;
+        report << L"\n  Sample " << sampleIndex + 1 << L" at "
+               << capturedAt.wYear << L'-'
+               << std::setw(2) << std::setfill(L'0')
+               << capturedAt.wMonth << L'-'
+               << std::setw(2) << capturedAt.wDay << L' '
+               << std::setw(2) << capturedAt.wHour << L':'
+               << std::setw(2) << capturedAt.wMinute << L':'
+               << std::setw(2) << capturedAt.wSecond << L"\n";
+        if (processSamples[sampleIndex].activities.empty()) {
+            report << L"    No active TCP connections or UDP sockets.\n";
         }
-        if (config.telegramIncludeProcessCommandLine &&
-            !activity.commandLine.empty()) {
-            report << L"    Command: " << activity.commandLine << L"\n";
+        for (const auto& activity :
+             processSamples[sampleIndex].activities) {
+            report << L"    " << activity.processName
+                   << L" (PID " << activity.processId << L")\n"
+                   << L"      Path: " << activity.executablePath << L"\n"
+                   << L"      Protocol/state: " << activity.protocol << L"/"
+                   << activity.state << L"\n"
+                   << L"      Local: " << activity.localEndpoint << L"\n";
+            if (activity.protocol == L"TCP") {
+                report << L"      Remote: "
+                       << activity.remoteEndpoint << L"\n";
+            }
+            if (config.telegramIncludeProcessCommandLine &&
+                !activity.commandLine.empty()) {
+                report << L"      Command: "
+                       << activity.commandLine << L"\n";
+            }
         }
     }
     return report.str();
@@ -307,10 +363,13 @@ bool MonitorLoop(clinic::Logger& logger,
     clinic::NetworkMonitor monitor;
     clinic::NetworkSnapshot baseline;
     bool haveBaseline = false;
-    std::wstring lastProcessActivityError;
     auto lastChange = std::chrono::steady_clock::now();
     auto nextTelegramReport =
         std::chrono::steady_clock::time_point::max();
+    std::vector<std::chrono::steady_clock::time_point>
+        processSampleSchedule;
+    std::size_t nextProcessSample = 0;
+    std::vector<ProcessActivitySample> processSamples;
     auto nextUpdateCheck = std::chrono::steady_clock::now() +
                            std::chrono::seconds(60);
 
@@ -374,29 +433,10 @@ bool MonitorLoop(clinic::Logger& logger,
 
         clinic::NetworkSnapshot current;
         std::wstring error;
-        if (!monitor.Collect(
-                current, error,
-                config.processNetworkActivityEnabled,
-                config.processCommandLineEnabled)) {
+        if (!monitor.Collect(current, error)) {
             logger.Write(L"COLLECTION_ERROR",
                          L"\"error\":\"" + JsonEscape(error) + L"\"");
         } else {
-            const std::wstring processActivityError =
-                current.processActivityError;
-            if (!current.processActivityError.empty() &&
-                current.processActivityError != lastProcessActivityError) {
-                logger.Write(
-                    L"PROCESS_ACTIVITY_COLLECTION_ERROR",
-                    L"\"error\":\"" +
-                        JsonEscape(current.processActivityError) + L"\"");
-            }
-            lastProcessActivityError = current.processActivityError;
-
-            if (!processActivityError.empty() && haveBaseline) {
-                current.processNetworkActivity =
-                    baseline.processNetworkActivity;
-            }
-
             if (!haveBaseline) {
                 baseline = std::move(current);
                 haveBaseline = true;
@@ -411,11 +451,18 @@ bool MonitorLoop(clinic::Logger& logger,
                     telegram->Submit(
                         L"INITIAL_SNAPSHOT",
                         NetworkReport(
-                            L"INITIAL_SNAPSHOT", config, baseline));
-                    nextTelegramReport =
-                        std::chrono::steady_clock::now() +
-                        std::chrono::seconds(
-                            config.telegramReportIntervalSeconds);
+                            L"INITIAL_SNAPSHOT", config, baseline, {}));
+                }
+                const auto windowStart =
+                    std::chrono::steady_clock::now();
+                nextTelegramReport =
+                    windowStart + std::chrono::seconds(
+                                      config.telegramReportIntervalSeconds);
+                if (config.processNetworkActivityEnabled) {
+                    processSampleSchedule = PlanProcessSampleTimes(
+                        windowStart,
+                        config.telegramReportIntervalSeconds,
+                        config.processSamplesPerReport);
                 }
             } else {
                 if (!SnapshotsEqual(baseline, current)) {
@@ -439,21 +486,65 @@ bool MonitorLoop(clinic::Logger& logger,
                     }
                 }
 
-                if (telegram &&
-                    std::chrono::steady_clock::now() >=
-                        nextTelegramReport) {
-                    telegram->Submit(
-                        L"PERIODIC_SNAPSHOT",
-                        NetworkReport(
-                            L"PERIODIC_SNAPSHOT", config, baseline));
-                    nextTelegramReport =
-                        std::chrono::steady_clock::now() +
-                        std::chrono::seconds(
-                            config.telegramReportIntervalSeconds);
-                }
             }
-            if (haveBaseline) {
-                baseline.processActivityError = processActivityError;
+        }
+
+        if (haveBaseline &&
+            config.processNetworkActivityEnabled &&
+            nextProcessSample < processSampleSchedule.size() &&
+            std::chrono::steady_clock::now() >=
+                processSampleSchedule[nextProcessSample]) {
+            clinic::NetworkSnapshot processSnapshot;
+            std::wstring sampleError;
+            if (!monitor.Collect(
+                    processSnapshot, sampleError, true,
+                    config.processCommandLineEnabled)) {
+                logger.Write(
+                    L"PROCESS_ACTIVITY_SAMPLE_ERROR",
+                    L"\"error\":\"" + JsonEscape(sampleError) + L"\"");
+            } else if (!processSnapshot.processActivityError.empty()) {
+                logger.Write(
+                    L"PROCESS_ACTIVITY_SAMPLE_ERROR",
+                    L"\"error\":\"" +
+                        JsonEscape(
+                            processSnapshot.processActivityError) + L"\"");
+            } else {
+                ProcessActivitySample sample;
+                GetLocalTime(&sample.capturedAt);
+                const std::size_t sampleNumber =
+                    processSamples.size() + 1;
+                logger.Write(
+                    L"PROCESS_ACTIVITY_SAMPLE",
+                    L"\"sample_number\":" +
+                        std::to_wstring(sampleNumber) + L"," +
+                        SnapshotJson(
+                            processSnapshot,
+                            config.processCommandLineEnabled));
+                sample.activities =
+                    std::move(processSnapshot.processNetworkActivity);
+                processSamples.push_back(std::move(sample));
+            }
+            ++nextProcessSample;
+        }
+
+        if (haveBaseline && telegram &&
+            std::chrono::steady_clock::now() >= nextTelegramReport) {
+            telegram->Submit(
+                L"PERIODIC_SNAPSHOT",
+                NetworkReport(
+                    L"PERIODIC_SNAPSHOT", config, baseline,
+                    processSamples));
+            processSamples.clear();
+            const auto windowStart = std::chrono::steady_clock::now();
+            nextTelegramReport =
+                windowStart + std::chrono::seconds(
+                                  config.telegramReportIntervalSeconds);
+            if (config.processNetworkActivityEnabled) {
+                processSampleSchedule = PlanProcessSampleTimes(
+                    windowStart,
+                    config.telegramReportIntervalSeconds,
+                    config.processSamplesPerReport);
+                nextProcessSample = 0;
             }
         }
 

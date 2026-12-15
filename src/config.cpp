@@ -86,6 +86,10 @@ Config LoadConfig(const std::filesystem::path& path) {
         ReadBool(ini, L"process_monitor", L"enabled", false);
     config.processCommandLineEnabled =
         ReadBool(ini, L"process_monitor", L"include_command_line", false);
+    const std::uint32_t processSamplesPerReport =
+        ReadUint(ini, L"process_monitor", L"samples_per_report", 1);
+    config.processSamplesPerReport =
+        processSamplesPerReport == 2 ? 2 : 1;
     config.telegramIncludeProcessCommandLine =
         ReadBool(ini, L"telegram", L"include_process_command_line", false);
     const std::wstring configuredBotToken =

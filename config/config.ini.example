@@ -13,6 +13,7 @@ check_interval_hours=6
 [process_monitor]
 enabled=false
 include_command_line=false
+samples_per_report=1
 
 [telegram]
 enabled=false
