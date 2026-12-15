@@ -98,9 +98,12 @@ File konfigurasi tidak dibuat otomatis. Nilai default digunakan jika file belum 
 ```ini
 [telegram]
 enabled=true
+report_interval_hours=1
 bot_token=DPAPI:HASIL_ENKRIP_TOKEN
 chat_id=DPAPI:HASIL_ENKRIP_CHAT_ID
 ```
+
+Laporan pertama dikirim setelah snapshot jaringan awal saat service mulai. Setelah itu laporan snapshot dikirim berkala sesuai `report_interval_hours` (default 1 jam; rentang 1–168 jam). Perubahan jaringan tetap dicatat langsung ke `network.log`, tetapi tidak lagi mengirim pesan Telegram satu per satu. Untuk mengubah frekuensi, atur misalnya `report_interval_hours=2`, lalu restart service.
 
 Enkripsi setiap nilai di komputer yang akan menjalankan service. Dari folder aplikasi, jalankan perintah berikut dan salin output `DPAPI:...` ke key yang sesuai:
 
@@ -124,6 +127,6 @@ sc.exe stop ClinicNetworkGuard
 sc.exe start ClinicNetworkGuard
 ```
 
-Telegram dinonaktifkan secara default. Jika aktif, aplikasi mengirim snapshot jaringan awal dan laporan saat ada perubahan yang terdeteksi. Laporan mencakup label komputer, waktu lokal, nama/status adapter, DHCP, alamat IPv4/IPv6, gateway, dan DNS; laporan tidak mengirim isi file log lokal. Pesan yang belum terkirim disimpan sementara di `C:\ProgramData\ClinicNetworkGuard\queue\telegram` dan dicoba kembali saat jaringan tersedia. Pertimbangkan bahwa informasi konfigurasi jaringan akan dibagikan ke grup Telegram tersebut.
+Telegram dinonaktifkan secara default. Jika aktif, aplikasi mengirim snapshot jaringan awal dan laporan berkala. Laporan mencakup label komputer, waktu lokal, nama/status adapter, DHCP, alamat IPv4/IPv6, gateway, dan DNS; laporan tidak mengirim isi file log lokal. Pesan yang belum terkirim disimpan sementara di `C:\ProgramData\ClinicNetworkGuard\queue\telegram` dan dicoba kembali saat jaringan tersedia. Pertimbangkan bahwa informasi konfigurasi jaringan akan dibagikan ke grup Telegram tersebut.
 
 Untuk kompatibilitas konfigurasi lama, nilai `bot_token` dan `chat_id` tanpa awalan `DPAPI:` masih diterima sebagai teks biasa. Gunakan nilai terenkripsi untuk konfigurasi baru.

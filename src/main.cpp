@@ -236,6 +236,8 @@ bool MonitorLoop(clinic::Logger& logger,
     clinic::NetworkSnapshot baseline;
     bool haveBaseline = false;
     auto lastChange = std::chrono::steady_clock::now();
+    auto nextTelegramReport =
+        std::chrono::steady_clock::time_point::max();
     auto nextUpdateCheck = std::chrono::steady_clock::now() +
                            std::chrono::seconds(60);
 
@@ -314,27 +316,40 @@ bool MonitorLoop(clinic::Logger& logger,
                 telegram->Submit(
                     L"INITIAL_SNAPSHOT",
                     NetworkReport(L"INITIAL_SNAPSHOT", config, baseline));
+                nextTelegramReport =
+                    std::chrono::steady_clock::now() +
+                    std::chrono::seconds(
+                        config.telegramReportIntervalSeconds);
             }
-        } else if (!SnapshotsEqual(baseline, current)) {
-            const auto changeTime = std::chrono::steady_clock::now();
-            const auto elapsed =
-                std::chrono::duration_cast<std::chrono::seconds>(
-                    changeTime - lastChange)
-                    .count();
-            if (elapsed >= static_cast<long long>(
-                              config.debounceSeconds)) {
-                logger.Write(
-                    L"NETWORK_CHANGE",
-                    L"\"computer\":\"" +
-                        JsonEscape(config.computerLabel) +
-                        L"\"," + SnapshotJson(current));
-                if (telegram) {
-                    telegram->Submit(
+        } else {
+            if (!SnapshotsEqual(baseline, current)) {
+                const auto changeTime = std::chrono::steady_clock::now();
+                const auto elapsed =
+                    std::chrono::duration_cast<std::chrono::seconds>(
+                        changeTime - lastChange)
+                        .count();
+                if (elapsed >= static_cast<long long>(
+                                  config.debounceSeconds)) {
+                    logger.Write(
                         L"NETWORK_CHANGE",
-                        NetworkReport(L"NETWORK_CHANGE", config, current));
+                        L"\"computer\":\"" +
+                            JsonEscape(config.computerLabel) +
+                            L"\"," + SnapshotJson(current));
+                    baseline = std::move(current);
+                    lastChange = changeTime;
                 }
-                baseline = std::move(current);
-                lastChange = changeTime;
+            }
+
+            if (telegram &&
+                std::chrono::steady_clock::now() >= nextTelegramReport) {
+                telegram->Submit(
+                    L"PERIODIC_SNAPSHOT",
+                    NetworkReport(
+                        L"PERIODIC_SNAPSHOT", config, baseline));
+                nextTelegramReport =
+                    std::chrono::steady_clock::now() +
+                    std::chrono::seconds(
+                        config.telegramReportIntervalSeconds);
             }
         }
 

@@ -12,6 +12,7 @@ check_interval_hours=6
 
 [telegram]
 enabled=false
+report_interval_hours=1
 bot_token=
 chat_id=
 

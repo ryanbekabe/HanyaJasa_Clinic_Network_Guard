@@ -11,6 +11,7 @@ struct Config {
     std::uint32_t snapshotIntervalSeconds = 5;
     std::uint32_t debounceSeconds = 5;
     std::uint32_t updateCheckIntervalSeconds = 6u * 60u * 60u;
+    std::uint32_t telegramReportIntervalSeconds = 60u * 60u;
     bool autoUpdateEnabled = true;
     bool telegramEnabled = false;
     std::wstring telegramCredentialError;
