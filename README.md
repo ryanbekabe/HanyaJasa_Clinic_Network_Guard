@@ -49,7 +49,9 @@ enabled=true
 check_interval_hours=6
 ```
 
-Jalankan `ClinicNetworkGuard.exe --check-update` untuk memeriksa versi terbaru secara manual. Pembaruan otomatis hanya berjalan saat program beroperasi sebagai Windows Service. Versi lama yang belum menyertakan updater harus diperbarui satu kali secara manual ke release yang memiliki fitur ini.
+Jalankan `ClinicNetworkGuard.exe --check-update` pada **Command Prompt as Administrator** untuk memeriksa versi terbaru. Jika ada update, program akan menawarkan untuk mengunduh dan memasangnya. Jika disetujui, service dihentikan sementara; helper memverifikasi file, mengganti executable, lalu menjalankan service kembali. Pilih `N` untuk membatalkan tanpa memasang update. Periksa hasil helper di `C:\ProgramData\ClinicNetworkGuard\logs\update.log`.
+
+Pembaruan otomatis yang dikonfigurasi tetap berjalan di Windows Service. Opsi manual di atas berguna jika ingin memeriksa dan menyetujui update sendiri. Versi lama yang belum menyertakan updater harus diperbarui satu kali secara manual ke release yang memiliki fitur ini.
 
 ## Jalankan untuk pengujian
 

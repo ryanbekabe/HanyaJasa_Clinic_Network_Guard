@@ -22,4 +22,10 @@ bool LaunchStagedUpdate(const std::filesystem::path& applicationPath,
                         const std::filesystem::path& updaterPath,
                         std::wstring& error);
 
+bool LaunchStagedUpdate(const std::filesystem::path& applicationPath,
+                        const std::filesystem::path& updaterPath,
+                        const std::filesystem::path& targetApplication,
+                        const std::filesystem::path& targetUpdater,
+                        std::wstring& error);
+
 } // namespace clinic

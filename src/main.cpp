@@ -759,6 +759,225 @@ bool ShowStatus() {
     return true;
 }
 
+bool GetInstalledServicePaths(
+    std::filesystem::path& applicationPath,
+    std::filesystem::path& updaterPath,
+    std::wstring& error) {
+    SC_HANDLE scm =
+        OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) {
+        error = L"OpenSCManager failed: " +
+                std::to_wstring(GetLastError()) +
+                L". Run the terminal as Administrator.";
+        return false;
+    }
+
+    SC_HANDLE service = OpenServiceW(
+        scm, kServiceName, SERVICE_QUERY_CONFIG);
+    if (!service) {
+        error = L"Unable to open the installed service: " +
+                std::to_wstring(GetLastError());
+        CloseServiceHandle(scm);
+        return false;
+    }
+
+    DWORD required = 0;
+    QueryServiceConfigW(service, nullptr, 0, &required);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || required == 0) {
+        error = L"Unable to read the installed service path: " +
+                std::to_wstring(GetLastError());
+        CloseServiceHandle(service);
+        CloseServiceHandle(scm);
+        return false;
+    }
+
+    std::vector<unsigned char> buffer(required);
+    auto* serviceConfig =
+        reinterpret_cast<QUERY_SERVICE_CONFIGW*>(buffer.data());
+    if (!QueryServiceConfigW(
+            service, serviceConfig, required, &required)) {
+        error = L"Unable to read the installed service path: " +
+                std::to_wstring(GetLastError());
+        CloseServiceHandle(service);
+        CloseServiceHandle(scm);
+        return false;
+    }
+
+    std::wstring binaryPath = serviceConfig->lpBinaryPathName;
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+
+    if (binaryPath.empty() || binaryPath.front() != L'"') {
+        error = L"Installed service path is not a quoted executable path";
+        return false;
+    }
+    const std::size_t closingQuote = binaryPath.find(L'"', 1);
+    if (closingQuote == std::wstring::npos) {
+        error = L"Installed service path is malformed";
+        return false;
+    }
+
+    applicationPath = binaryPath.substr(1, closingQuote - 1);
+    if (_wcsicmp(applicationPath.filename().c_str(),
+                 L"ClinicNetworkGuard.exe") != 0) {
+        error = L"Installed service does not use ClinicNetworkGuard.exe";
+        return false;
+    }
+    updaterPath =
+        applicationPath.parent_path() / L"ClinicNetworkGuardUpdater.exe";
+
+    const auto isRegularFile = [](const std::filesystem::path& path) {
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES &&
+               (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
+    if (!isRegularFile(applicationPath) || !isRegularFile(updaterPath)) {
+        error = L"Installed application or updater file was not found";
+        return false;
+    }
+    return true;
+}
+
+bool StopInstalledService(std::wstring& error) {
+    SC_HANDLE scm =
+        OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) {
+        error = L"OpenSCManager failed: " +
+                std::to_wstring(GetLastError());
+        return false;
+    }
+    SC_HANDLE service = OpenServiceW(
+        scm, kServiceName, SERVICE_STOP | SERVICE_QUERY_STATUS);
+    if (!service) {
+        error = L"Unable to open service for stopping: " +
+                std::to_wstring(GetLastError());
+        CloseServiceHandle(scm);
+        return false;
+    }
+
+    SERVICE_STATUS_PROCESS status{};
+    DWORD bytesNeeded = 0;
+    bool stopped = QueryServiceStatusEx(
+        service, SC_STATUS_PROCESS_INFO,
+        reinterpret_cast<LPBYTE>(&status),
+        sizeof(status), &bytesNeeded) != FALSE;
+    if (!stopped) {
+        error = L"Unable to query service status: " +
+                std::to_wstring(GetLastError());
+    } else if (status.dwCurrentState != SERVICE_STOPPED &&
+               status.dwCurrentState != SERVICE_STOP_PENDING) {
+        SERVICE_STATUS legacyStatus{};
+        if (!ControlService(
+                service, SERVICE_CONTROL_STOP, &legacyStatus)) {
+            const DWORD stopError = GetLastError();
+            if (stopError != ERROR_SERVICE_NOT_ACTIVE) {
+                error = L"Unable to stop service: " +
+                        std::to_wstring(stopError);
+                stopped = false;
+            }
+        }
+    }
+
+    const ULONGLONG deadline = GetTickCount64() + 60000;
+    while (stopped) {
+        if (!QueryServiceStatusEx(
+                service, SC_STATUS_PROCESS_INFO,
+                reinterpret_cast<LPBYTE>(&status),
+                sizeof(status), &bytesNeeded)) {
+            error = L"Unable to query service status: " +
+                    std::to_wstring(GetLastError());
+            stopped = false;
+            break;
+        }
+        if (status.dwCurrentState == SERVICE_STOPPED) {
+            break;
+        }
+        if (GetTickCount64() >= deadline) {
+            error = L"Timed out waiting for the service to stop";
+            stopped = false;
+            break;
+        }
+        Sleep(500);
+    }
+
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    return stopped;
+}
+
+bool StartInstalledService(std::wstring& error) {
+    SC_HANDLE scm =
+        OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) {
+        error = L"OpenSCManager failed: " +
+                std::to_wstring(GetLastError());
+        return false;
+    }
+    SC_HANDLE service = OpenServiceW(
+        scm, kServiceName, SERVICE_START);
+    if (!service) {
+        error = L"Unable to open service for restart: " +
+                std::to_wstring(GetLastError());
+        CloseServiceHandle(scm);
+        return false;
+    }
+
+    const BOOL started = StartServiceW(service, 0, nullptr);
+    const DWORD startError = started ? NO_ERROR : GetLastError();
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    if (!started && startError != ERROR_SERVICE_ALREADY_RUNNING) {
+        error = L"Unable to restart service: " +
+                std::to_wstring(startError);
+        return false;
+    }
+    return true;
+}
+
+bool DownloadAndInstallUpdate(const std::wstring& version) {
+    std::filesystem::path targetApplication;
+    std::filesystem::path targetUpdater;
+    std::wstring error;
+    if (!GetInstalledServicePaths(
+            targetApplication, targetUpdater, error)) {
+        std::wcerr << error << L"\n";
+        return false;
+    }
+
+    std::filesystem::path stagedApplication;
+    std::filesystem::path stagedUpdater;
+    const std::filesystem::path stagingRoot =
+        L"C:\\ProgramData\\ClinicNetworkGuard\\updates";
+    if (!clinic::StageRelease(
+            version, stagingRoot, stagedApplication,
+            stagedUpdater, error)) {
+        std::wcerr << L"Unable to download and verify update: "
+                   << error << L"\n";
+        return false;
+    }
+
+    if (!StopInstalledService(error)) {
+        std::wcerr << error << L"\n";
+        return false;
+    }
+    std::wcout << L"Service stopped. Applying update " << version << L"...\n";
+    if (!clinic::LaunchStagedUpdate(
+            stagedApplication, stagedUpdater,
+            targetApplication, targetUpdater, error)) {
+        std::wcerr << L"Unable to start update helper: "
+                   << error << L"\n";
+        std::wstring startError;
+        if (!StartInstalledService(startError)) {
+            std::wcerr << startError << L"\n";
+        }
+        return false;
+    }
+
+    std::wcout << L"Update helper started. It will replace the files and "
+               << L"restart the service. Check update.log for the result.\n";
+    return true;
+}
+
 int RunApplication(int argc, wchar_t* argv[]) {
     const clinic::Config config =
         clinic::LoadConfig(kDefaultConfig);
@@ -820,6 +1039,27 @@ int RunApplication(int argc, wchar_t* argv[]) {
                        << (updateAvailable
                                ? L"Update available.\n"
                                : L"Already up to date.\n");
+            if (updateAvailable) {
+                DWORD consoleMode = 0;
+                if (!GetConsoleMode(
+                        GetStdHandle(STD_INPUT_HANDLE), &consoleMode)) {
+                    std::wcout
+                        << L"Run this command in an interactive, "
+                        << L"Administrator terminal to install the update.\n";
+                    return 0;
+                }
+
+                std::wcout << L"Download and install " << latestVersion
+                           << L" now? The service will restart. [y/N]: ";
+                std::wstring answer;
+                if (!std::getline(std::wcin, answer) ||
+                    (answer != L"y" && answer != L"Y" &&
+                     answer != L"yes" && answer != L"YES")) {
+                    std::wcout << L"Update cancelled.\n";
+                    return 0;
+                }
+                return DownloadAndInstallUpdate(latestVersion) ? 0 : 1;
+            }
             return 0;
         }
         std::wcout

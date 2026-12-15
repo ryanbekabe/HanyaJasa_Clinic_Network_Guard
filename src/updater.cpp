@@ -617,6 +617,16 @@ bool LaunchStagedUpdate(const std::filesystem::path& applicationPath,
     const std::filesystem::path targetApplication(currentExecutable);
     const std::filesystem::path targetUpdater =
         targetApplication.parent_path() / L"ClinicNetworkGuardUpdater.exe";
+    return LaunchStagedUpdate(
+        applicationPath, updaterPath,
+        targetApplication, targetUpdater, error);
+}
+
+bool LaunchStagedUpdate(const std::filesystem::path& applicationPath,
+                        const std::filesystem::path& updaterPath,
+                        const std::filesystem::path& targetApplication,
+                        const std::filesystem::path& targetUpdater,
+                        std::wstring& error) {
     std::wstring command =
         L"\"" + updaterPath.wstring() + L"\" --apply-update " +
         std::to_wstring(GetCurrentProcessId()) + L" \"" +
